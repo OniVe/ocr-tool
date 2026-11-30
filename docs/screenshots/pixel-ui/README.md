@@ -5,8 +5,10 @@ in-app egui screenshot harness; the host GUI was not started.
 
 - Window: 1180×840 (default); `08-min-1000x720.png` and
   `11-min-zh-1000x720.png` are the minimum size.
-- The document toolbar shows the pixel `ВСТАВИТЬ` / `PASTE` / `粘贴` button
-  (Ctrl+V) next to Add files/folder and Clear in every language.
+- The pixel `ВСТАВИТЬ` / `PASTE` / `粘贴` button (Ctrl+V) sits on its own row
+  directly under the drop zone. The document toolbar below keeps Add files /
+  Add folder / Clear on one line; at the 1000×720 minimum the Russian toolbar
+  clips the final Clear button at the panel edge.
 - `01`–`08` use the Russian interface. `09-ready-en.png` is the ready state in
   English, `10-ready-zh.png` is the ready state in Chinese,
   `11-min-zh-1000x720.png` is the Chinese UI at the minimum size, and
