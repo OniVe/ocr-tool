@@ -200,7 +200,7 @@ jobs:
       - name: Compose release notes
         run: |
           version="${GITHUB_REF_NAME#v}"
-          if ! grep -qE "^## \\[${version//./\\.}\\]" .github/release-body.md; then
+          if ! awk -v v="$version" 'index($0, "## [" v "]") == 1 { found = 1 } END { exit(found ? 0 : 1) }' .github/release-body.md; then
             echo "::error::.github/release-body.md has no exact '## [${version}]' section heading; add it before tagging."
             exit 1
           fi

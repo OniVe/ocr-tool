@@ -96,11 +96,14 @@ if (!composeStep || typeof composeStep.run !== "string") {
   fail("Compose release notes step is missing");
 }
 const composeScript = composeStep.run;
-if (!composeScript.includes("grep -qE")) {
-  fail("release body gate must use anchored grep -qE");
+if (!composeScript.includes("awk -v v=\"$version\"")) {
+  fail("release body gate must use a literal awk prefix check");
 }
-if (composeScript.includes("grep -qF")) {
-  fail("release body gate must not use substring grep -qF");
+if (!composeScript.includes('index($0, "## [" v "]") == 1')) {
+  fail("release body gate must match the heading at the start of the line");
+}
+if (composeScript.includes("grep -q")) {
+  fail("release body gate must not use regex grep");
 }
 
 function releaseBodyGate(body: string): number {
@@ -124,6 +127,7 @@ for (const body of [
   "### [0.2.0]\n",
   "text ## [0.2.0]\n",
   "## [0.2.0-rc1]\n",
+  "## [0x2y0]\n",
 ]) {
   if (releaseBodyGate(body) === 0) {
     fail(`release gate accepted a non-H2 heading: ${JSON.stringify(body)}`);
