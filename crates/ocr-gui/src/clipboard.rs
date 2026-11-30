@@ -4,6 +4,12 @@
 //! the system clipboard is validated, written as a temporary PNG and then
 //! added through the regular [`crate::OcrApp::add_paths`] path.
 //!
+//! Lifecycle: a pasted file stays in the session list until the window closes,
+//! so saving never removes old clipboard files. Files older than 24 hours are
+//! removed once when the real GUI starts ([`cleanup_old`]), and files pasted
+//! during the session are removed by [`crate::OcrApp`]'s `Drop` through
+//! [`remove_files`]. On Unix the folder is `0700` and the files are `0600`.
+//!
 //! Only [`read_clipboard_image`] touches the OS clipboard; it is called from
 //! runtime code and never from tests (headless CI has no clipboard).
 //!
@@ -11,12 +17,13 @@
 //! holds an image, so the GUI detects the key release in
 //! [`crate::OcrApp::raw_input_hook`] instead of a regular shortcut.
 
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 
-/// Files older than this are removed on the next paste.
+/// Files older than this are removed once at GUI startup.
 const MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 const PREFIX: &str = "clipboard-";
 const EXTENSION: &str = "png";
@@ -83,9 +90,12 @@ pub(crate) fn validate_rgba(width: usize, height: usize, bytes: &[u8]) -> Result
     Ok(())
 }
 
-/// Save validated RGBA8 pixels as `clipboard-<now_ms>.png` in `dir`. A name
-/// collision gets a `-<n>` suffix. Old clipboard files are cleaned up
-/// best-effort on every call. `now_ms` is explicit so tests control the clock.
+/// Save validated RGBA8 pixels as `clipboard-<now_ms>.png` in `dir`. The name
+/// is reserved atomically (`create_new`), so two pastes in the same
+/// millisecond get distinct files instead of truncating each other; a
+/// collision gets a `-<n>` suffix. Old files are deliberately left alone:
+/// they can still be in the session list (cleanup happens at GUI startup).
+/// `now_ms` is explicit so tests control the clock.
 pub(crate) fn save_clipboard_png(
     dir: &Path,
     width: usize,
@@ -96,7 +106,7 @@ pub(crate) fn save_clipboard_png(
     validate_rgba(width, height, rgba)?;
     std::fs::create_dir_all(dir)
         .with_context(|| format!("cannot create the clipboard folder {}", dir.display()))?;
-    cleanup_old(dir, now_ms);
+    restrict_dir_permissions(dir);
 
     let width = u32::try_from(width).context("clipboard image is too wide")?;
     let height = u32::try_from(height).context("clipboard image is too tall")?;
@@ -110,12 +120,40 @@ pub(crate) fn save_clipboard_png(
             format!("{PREFIX}{now_ms}-{attempt}.{EXTENSION}")
         };
         let path = dir.join(name);
-        if path.exists() {
-            continue;
+        // Reserve the name before writing: `path.exists()` followed by a
+        // separate open is a race that lets two pastes open the same file.
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        buffer
-            .save_with_format(&path, image::ImageFormat::Png)
-            .with_context(|| format!("cannot save the clipboard image to {}", path.display()))?;
+        let mut file = match options.open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(anyhow::Error::new(error).context(format!(
+                    "cannot create the clipboard image file {}",
+                    path.display()
+                )));
+            }
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        if let Err(error) = buffer.write_to(&mut file, image::ImageFormat::Png) {
+            // The name was reserved by this call, so a failed write must not
+            // leave an empty or truncated file behind.
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(anyhow::Error::new(error).context(format!(
+                "cannot save the clipboard image to {}",
+                path.display()
+            )));
+        }
         return Ok(path);
     }
     bail!(
@@ -124,9 +162,38 @@ pub(crate) fn save_clipboard_png(
     )
 }
 
+/// Make the clipboard folder private on Unix. Best-effort: a filesystem may
+/// not support permissions, and the caller still needs the paste to work.
+fn restrict_dir_permissions(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// Best-effort removal of the files pasted during this session. Used when the
+/// window closes so pasted PII does not stay in the temp folder. Only the
+/// listed paths are touched; a file that is already gone is not an error.
+pub(crate) fn remove_files(paths: &[PathBuf]) -> usize {
+    let mut removed = 0;
+    for path in paths {
+        match std::fs::remove_file(path) {
+            Ok(()) => removed += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {}
+        }
+    }
+    removed
+}
+
 /// Best-effort removal of `clipboard-<unix_ms>[-<n>].png` files older than
-/// 24 hours. Names without a numeric timestamp (other programs, or another
-/// extension) are never touched.
+/// 24 hours. Called once when the GUI starts, never from a paste: a file that
+/// is still in the session list must not disappear mid-session. Names without
+/// a numeric timestamp (other programs, or another extension) are never
+/// touched.
 pub(crate) fn cleanup_old(dir: &Path, now_ms: u64) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -186,6 +253,107 @@ mod tests {
         let opened = image::open(&first).unwrap();
         assert_eq!(opened.dimensions(), (4, 4));
         assert_eq!(opened.to_rgba8().into_raw(), bytes);
+    }
+
+    #[test]
+    fn concurrent_saves_never_share_a_file() {
+        use std::sync::{Arc, Barrier};
+
+        const THREADS: usize = 16;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = Arc::new(tmp.path().to_path_buf());
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let now = 1_700_000_000_000u64;
+
+        let handles: Vec<_> = (0..THREADS)
+            .map(|index| {
+                let dir = Arc::clone(&dir);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    // Every thread brings a different image, so a truncated or
+                    // shared file shows up in the bytes, not only in the name.
+                    let pixel = [(index * 16) as u8, 0x40, 0x80, 0xFF];
+                    let bytes: Vec<u8> = pixel.iter().copied().cycle().take(4 * 4 * 4).collect();
+                    barrier.wait();
+                    let path = save_clipboard_png(&dir, 4, 4, &bytes, now).unwrap();
+                    (path, bytes)
+                })
+            })
+            .collect();
+
+        let saved: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        let unique: std::collections::HashSet<_> = saved.iter().map(|(path, _)| path).collect();
+        assert_eq!(
+            unique.len(),
+            THREADS,
+            "every concurrent paste must get its own file"
+        );
+        for (path, bytes) in &saved {
+            let opened = image::open(path)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+            assert_eq!(opened.dimensions(), (4, 4));
+            assert_eq!(
+                opened.to_rgba8().into_raw(),
+                *bytes,
+                "{} was overwritten by another paste",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn saving_never_removes_an_existing_clipboard_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = 1_700_000_000_000u64;
+        let old = tmp
+            .path()
+            .join(format!("clipboard-{}.png", now - 25 * 60 * 60 * 1000));
+        std::fs::write(&old, b"x").unwrap();
+
+        save_clipboard_png(tmp.path(), 4, 4, &rgba(4, 4), now).unwrap();
+
+        assert!(
+            old.exists(),
+            "a paste must not delete a file that can still be in the session list"
+        );
+    }
+
+    #[test]
+    fn remove_files_removes_only_the_listed_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let listed: Vec<PathBuf> = (0..2)
+            .map(|index| tmp.path().join(format!("listed-{index}.png")))
+            .collect();
+        let kept = tmp.path().join("kept.png");
+        for path in listed.iter().chain(std::iter::once(&kept)) {
+            std::fs::write(path, b"x").unwrap();
+        }
+
+        let missing = tmp.path().join("missing.png");
+        let mut paths = listed.clone();
+        paths.push(missing);
+
+        assert_eq!(remove_files(&paths), 2);
+        assert!(!listed[0].exists() && !listed[1].exists());
+        assert!(kept.exists(), "an unlisted file must not be removed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_dir_and_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("clipboard");
+        let path = save_clipboard_png(&dir, 4, 4, &rgba(4, 4), 1_700_000_000_000).unwrap();
+
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "the clipboard folder must be private");
+        assert_eq!(file_mode, 0o600, "a pasted file must be private");
     }
 
     #[test]

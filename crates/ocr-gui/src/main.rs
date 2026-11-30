@@ -308,6 +308,8 @@ struct OcrApp {
     job_progress: f32,
     /// A paste release was seen in `raw_input_hook`; consumed by `update`.
     paste_requested: bool,
+    /// PNGs written by clipboard pastes in this session; removed on `Drop`.
+    pasted: Vec<PathBuf>,
     status: String,
     logs: Vec<LogLine>,
     last_report: Option<JobReport>,
@@ -383,6 +385,11 @@ impl OcrApp {
         ui::apply_style(&cc.egui_ctx);
         let mut app = Self::new();
         app.fonts_installed = true;
+        // The real GUI cleans stale clipboard files exactly once, at startup.
+        // Pasting must never clean up: a pasted file can still be in `inputs`
+        // for the whole session. This is not in `new()` so tests never touch
+        // the real temp folder.
+        clipboard::cleanup_old(&clipboard::clipboard_dir(), clipboard::now_ms());
         app
     }
 
@@ -462,6 +469,7 @@ impl OcrApp {
             progress: 0.0,
             job_progress: 0.0,
             paste_requested: false,
+            pasted: Vec::new(),
             status: tr(lang, "Добавьте файлы — начнём с шага 1.").to_string(),
             logs: Vec::new(),
             last_report: None,
@@ -1845,6 +1853,10 @@ impl Drop for OcrApp {
                 }
             }
         }
+        // The job has been cancelled/waited for, so no worker is reading the
+        // pasted PNGs anymore. Best-effort removal keeps PII out of the temp
+        // folder after the window closes.
+        clipboard::remove_files(&self.pasted);
     }
 }
 
@@ -2541,6 +2553,49 @@ mod tests {
         app.download_notice = false;
         app.inputs.clear();
         assert_eq!(app.status_phase(), StatusPhase::Empty);
+    }
+
+    #[test]
+    fn paste_is_rejected_while_a_job_is_running() {
+        let mut app = OcrApp::new();
+        app.lang = Lang::Ru;
+        app.running = true;
+
+        app.paste_clipboard_image();
+
+        assert!(
+            app.status.contains("Дождитесь"),
+            "a busy paste must be refused with the wait message: {}",
+            app.status
+        );
+        assert!(app.pasted.is_empty(), "a refused paste must not own a file");
+        assert!(
+            app.inputs.is_empty(),
+            "a refused paste must not add anything to the list"
+        );
+    }
+
+    #[test]
+    fn drop_removes_files_pasted_during_the_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pasted = tmp.path().join("clipboard-1.png");
+        let other = tmp.path().join("scan.pdf");
+        std::fs::write(&pasted, b"x").unwrap();
+        std::fs::write(&other, b"x").unwrap();
+
+        let mut app = OcrApp::new();
+        app.pasted.push(pasted.clone());
+        app.inputs.push(pasted.clone());
+        drop(app);
+
+        assert!(
+            !pasted.exists(),
+            "a pasted PNG must be removed when the window closes"
+        );
+        assert!(
+            other.exists(),
+            "closing the window must not touch ordinary inputs"
+        );
     }
 
     #[test]

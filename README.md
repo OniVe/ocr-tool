@@ -111,7 +111,7 @@ everything runs offline.
 
 Version **0.2.0**. Locally built and tested on **Windows 11 x64**, Rust 1.99
 MSVC, NVIDIA RTX 3060 12 GB (Vulkan build), llama.cpp **b12535**, PDFium
-**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. The **221**
+**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. The **226**
 workspace tests pass on Windows; Linux and macOS are covered by the CI matrix
 (`.github/workflows/ci.yml`), not local hardware. The v0.2.0 archives are
 **unsigned**, but ship with `SHA256SUMS` and GitHub build provenance
@@ -145,8 +145,9 @@ The app is written in Rust with **egui/eframe 0.31**. Inference runs in a pinned
 - **A GPU is optional.** A Vulkan/Metal build is used when available, with an
   automatic CPU fallback. CPU OCR is very slow (see
   [Performance](#performance)).
-- **Disk:** ~3.4 GB for the model plus ~70 MB for the runtime (~25 MB on macOS);
-  peak usage is roughly 3.4 GB model + 250 MB runtime + outputs.
+- **Disk:** ~3.4 GB for the model plus runtime: ~70 MB download (~185 MB
+  unpacked on Windows; ~25 MB download on macOS); peak usage is roughly 3.4 GB
+  model + 250 MB runtime + outputs.
 - **No installer and no admin rights** are needed for the release archive.
 
 The model is not part of the repository or the release archive. The GUI and CLI
@@ -621,7 +622,7 @@ wall yet — every PR is listed in the repository history.
 
 ```bash
 cargo fmt --all -- --check
-cargo test --workspace   # 221 tests
+cargo test --workspace   # 226 tests
 cargo build --release
 ```
 

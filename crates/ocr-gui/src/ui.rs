@@ -3810,7 +3810,9 @@ impl OcrApp {
     /// Add an image copied to the system clipboard as a temporary PNG. Shared
     /// by the PASTE button and the Ctrl+V release hook (`OcrApp::raw_input_hook`
     /// sets `paste_requested`, `update` consumes it); the busy check covers
-    /// both paths, so a running job is never disturbed.
+    /// both paths, so a running job is never disturbed. The saved file belongs
+    /// to the session list until the window closes: it is never cleaned up by a
+    /// later paste, and `Drop for OcrApp` removes it on exit.
     pub(crate) fn paste_clipboard_image(&mut self) {
         if self.running || self.downloading || self.runtime_downloading {
             self.status = tr(
@@ -3841,6 +3843,7 @@ impl OcrApp {
         ) {
             Ok(path) => {
                 self.log(format!("clipboard image saved: {}", path.display()), false);
+                self.pasted.push(path.clone());
                 self.add_paths([path]);
                 self.status = fill(
                     trf(
