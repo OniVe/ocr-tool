@@ -396,13 +396,13 @@ impl OcrApp {
         ui::apply_style(&cc.egui_ctx);
         let mut app = Self::new();
         app.fonts_installed = true;
-        // The real GUI cleans stale clipboard sessions exactly once, at
-        // startup, then creates its own private session. Pasting must never
-        // clean up: a pasted file can still be in `inputs` for the whole
-        // session. This is not in `new()` so tests never touch the real cache
-        // folder.
+        // The real GUI creates its own private clipboard session at startup.
+        // `start_session` also cleans stale sessions, but only after it has
+        // checked the cache root and the clipboard root for symlinks; cleanup
+        // must never run before those checks. Pasting must never clean up: a
+        // pasted file can still be in `inputs` for the whole session. This is
+        // not in `new()` so tests never touch the real cache folder.
         let base = clipboard::base_dir();
-        clipboard::cleanup_sessions(&base, clipboard::now_ms());
         match clipboard::start_session() {
             Ok(session) => {
                 app.clipboard_dir = session.dir.clone();

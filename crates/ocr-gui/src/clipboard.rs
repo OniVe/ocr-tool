@@ -71,15 +71,19 @@ pub(crate) fn start_session() -> Result<Session> {
 }
 
 /// Testable core of [`start_session`]. Checks the cache root (`.../ocr-tool`)
-/// and the clipboard root as well as the new session folder.
+/// and the clipboard root, then cleans stale sessions, then creates and locks
+/// the new session folder. Cleanup runs only after the symlink checks so it can
+/// never read or remove session folders through a symlinked base.
 pub(crate) fn start_session_in(base: PathBuf) -> Result<Session> {
     if let Some(root) = base.parent() {
         ensure_private_dir(root)?;
     }
     ensure_private_dir(&base)?;
 
-    let pid = std::process::id();
     let stamp = now_ms();
+    cleanup_sessions(&base, stamp);
+
+    let pid = std::process::id();
     let mut last_error = None;
     for attempt in 0..MAX_NAME_ATTEMPTS {
         let name = if attempt == 0 {
@@ -540,11 +544,20 @@ mod tests {
 
         let root = tmp.path().join("cache").join("ocr-tool");
         std::fs::create_dir_all(&root).unwrap();
+        let target = tmp.path().join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let old_session = target.join(format!("session-1-{}", now_ms() - 25 * 60 * 60 * 1000));
+        std::fs::create_dir(&old_session).unwrap();
+        std::fs::write(old_session.join(".lock"), b"").unwrap();
         let base = root.join("clipboard");
-        symlink(&real, &base).unwrap();
+        symlink(&target, &base).unwrap();
         assert!(
             start_session_in(base).is_err(),
             "start_session must refuse a symlinked clipboard root"
+        );
+        assert!(
+            old_session.exists(),
+            "cleanup must not run through a symlinked clipboard root"
         );
     }
 
