@@ -99,8 +99,7 @@ everything runs offline.
   a 1.5–1.9× throughput gain on multi-page documents.
 - **Model preload.** The GUI keeps `llama-server` and the model in memory
   between jobs (on by default, ~5 GB of VRAM/RAM).
-- **Russian pixel-art GUI.** Frameless window, custom header, Russian labels and
-  a cream/ink palette.
+- **Russian pixel-art GUI.** Russian labels and a cream/ink palette.
 - **English, Russian and Chinese UI.** The interface language follows the OS
   locale on first launch and can be switched from the header or the Advanced
   window; the chosen language is saved.
@@ -114,11 +113,8 @@ Version **0.1.0**. Locally built and tested on **Windows 11 x64**, Rust 1.99
 MSVC, NVIDIA RTX 3060 12 GB (Vulkan build), llama.cpp **b12535**, PDFium
 **chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. The **216**
 workspace tests pass on Windows; Linux and macOS are covered by the CI matrix
-(`.github/workflows/ci.yml`) rather than local hardware. Release signing is
-opt-in: the pipeline supports Windows Authenticode and macOS Developer
-ID/notarization (see [docs/signing.md](docs/signing.md)), but the current
-archives are **unsigned** until the signing secrets are configured. There is no
-installer.
+(`.github/workflows/ci.yml`), not local hardware. The current archives are
+**unsigned**, and there is no installer.
 
 ### Built With
 
@@ -175,17 +171,13 @@ On first launch the GUI shows one **SETUP** panel with two independent rows:
    (~25 MB on macOS).
 
 The release archive already contains `runtime/`; the GUI downloads the engine
-only if it is missing — for example after a source build or if the folder was
-deleted. The model row marks its state `MISSING` or `INCOMPLETE`. Both
-downloads have progress and cancel; **RECOGNIZE** and the other download
-button stay disabled while either is running. Downloads resume from `.part`
-files and recognise an already present installation, so nothing is fetched
-twice. When model files exist but have the wrong size, **REPLACE** (with a
-confirmation step) deletes them, including `.part` remainders, and fetches the
-pinned pair again; a ready runtime gets **REINSTALL**. A missing runtime is
-shown as a clear setup state, not as a raw `os error 3` in the main status. To
-keep everything in one place, choose both folders under the same parent with
-**MODEL FOLDER** / **ENGINE FOLDER**.
+only if it is missing, for example after a source build. Both downloads show
+progress and can be cancelled; **RECOGNIZE** and the other download button stay
+disabled while either runs. Interrupted downloads resume, and an existing
+installation is not fetched twice. **REPLACE** (with confirmation) refetches a
+model with the wrong size; a ready runtime gets **REINSTALL**. Missing
+components are shown as a clear setup state, not a raw error. Choose both
+folders under one parent with **MODEL FOLDER** / **ENGINE FOLDER**.
 
 Recognition then runs locally, with no CLI and no further network access.
 
@@ -255,14 +247,11 @@ source checkout; no CLI or environment variable is required.
   `JSON`, `BOTH`, `ALL`), device, DPI, page range, PDF password (masked field),
   recurse toggle and **Block extraction** (off / images only / all blocks).
 - **Speed.** The **SPEED** card selects **QUALITY** (4096 image tokens) or
-  **FAST** (2048; ~15% faster, table rows may shift), the **2 pages at once
+  **FAST** (2048; faster, table rows may shift), the **2 pages at once
   (PDF; GPU)** option, and **MODEL PRELOAD**.
 - **Preload.** On by default: after setup the GUI starts `llama-server` and
-  keeps the model in memory, so the first document skips engine startup. The
-  same server is reused across jobs; statuses are `LOADING MODEL…` and
-  `MODEL IN MEMORY`, and roughly **5 GB of VRAM/RAM** stays reserved. Turn it
-  off when memory is needed elsewhere; a failed preload is reported but does not
-  block recognition.
+  keeps the model in memory (~5 GB of VRAM/RAM), and the same server is reused
+  across jobs. A failed preload is reported but does not block recognition.
 - **Run.** **RECOGNIZE** runs in a background thread with progress, per-page
   status, a log and cancel. Cancel kills the request and the `llama-server`
   process tree; closing the window cancels the job and waits for the sidecar to
@@ -272,45 +261,9 @@ source checkout; no CLI or environment variable is required.
   **OPEN MD** is absent for an HTML-only or JSON-only job.
 - **Shortcuts.** `Ctrl+O` adds files, `Ctrl+Enter` starts recognition, `Esc`
   cancels.
-- **Saved preferences.** Output folder, format, device, DPI, block extraction,
-  fast mode, parallel pages, `model_dir`, `runtime_dir`, `llama_dir`, `pdfium`,
-  page range, recurse, `max_pixels`, `max_tokens`, request timeout
-  (`timeout_secs`) and `preload_model` are stored in `gui-prefs.json` in the
-  app-data folder. Passwords, document names and document contents are never
-  saved.
-- **Cheap preflight.** On start, and whenever a path changes, the GUI resolves
-  the model directory, compares the two GGUF sizes with the pinned download,
-  locates PDFium and enumerates `llama-server` candidates — without running OCR.
-- **Frameless window.** Native decoration is disabled; the custom pixel header
-  is the title bar. Drag it to move the window, double-click to
-  maximize/restore, resize from any edge, and use the `—` / `□` / `×` controls.
-  Minimum size is **1000×720** (default 1180×840); the window stays resizable,
-  keeps its icon and appears on the taskbar.
-- **No console window.** The Windows release binary uses the GUI subsystem
-  (PE subsystem 2; the CLI is 3), so starting it from Explorer creates only the
-  app window. Startup, preflight/download errors and panics (with a backtrace)
-  go to `%LOCALAPPDATA%\ocr-tool\logs\gui.log`
-  (`<app-data>/ocr-tool/logs/gui.log` on Linux/macOS) and stay visible in the
-  in-window Log panel; a fatal error before the window exists also opens a
-  dialog naming the log file. Debug builds keep a console, and `ocr-tool.exe`
-  remains a console program.
-- **Approximate ETA from the start.** Before the first page finishes the GUI
-  shows a deliberately rough estimate: ~12 min per selected page plus ~20 s of
-  startup for CPU (Fast: ~10 min per page); ~30 s per page plus ~10 s of startup
-  for GPU (Fast: ~25 s). With two pages at once the ETA counts chunks of two.
-  Auto follows runtime discovery: the GPU estimate when a GPU candidate is
-  present, otherwise the cautious CPU estimate. After pages complete it switches
-  to the measured average. For multi-file jobs the label names the current file
-  only; no ETA is shown while the page count is unknown.
-- **Pixel-art identity.** Every visible label is Russian (brand and technical
-  names such as `OCR TOOL`, `PDFium`, `DPI`, `HTML/JSON/MD` stay as-is), with a
-  cream `#F2EFE7` and ink `#111111` palette and pixel fonts. Both Windows
-  executables carry the same icon (`assets/ocr-tool.ico`, sizes 16–256); the GUI
-  window uses `assets/icon-256.png`. The editable SVG is `assets/ocr-tool.svg`;
-  regenerate the ICO/PNG set with `bun scripts/gen-icon.ts`. The PNG is also
-  used for window icons on Linux/macOS; a macOS `.icns` can be generated in CI
-  from the same source. More screens:
-  [docs/screenshots/pixel-ui](docs/screenshots/pixel-ui/).
+- **Saved preferences.** Output folder, format, device, DPI, speed options and
+  preload are stored in `gui-prefs.json` in the app-data folder; passwords and
+  document contents are never saved.
 
 ### CLI
 
@@ -466,26 +419,14 @@ files are listed in `<stem>_meta.json` (`images`, plus `assets` for all files).
 ### Speed profiles
 
 - **Quality (default):** 4096 image tokens, one page at a time. Best table and
-  small-text fidelity. On the RTX 3060 CUDA reference it measured **19.65 s**
-  per A4 page.
-- **Fast:** `--fast` (same as `--image-max-tokens 2048`). Image prefill drops
-  from 4.1 s to 1.7 s and the page from **19.65 s to 16.53 s (−16%)**; the
-  invoice spot check kept its key fields. Other documents can differ: on a
-  two-page contract the fast output changed one order/date line, so Quality
-  stays the default for legal and financial work. Caveat: Russian bank labels
-  (`BIK`, account number) can shift one row down, so verify bank and table data
-  before using it for form automation. `--image-max-tokens N` accepts 1–4096
-  for experiments; `--fast` wins when both are given. The token cap is passed to
-  llama-server as `LLAMA_ARG_IMAGE_MAX_TOKENS`, which also works with builds
-  that lack the command-line flag.
-- **Two pages at once:** `--parallel-pages 2` starts `llama-server` with
-  `-np 2 -c 20000` and recognizes PDF pages in pairs. On the same CUDA
-  reference it measured **13.18 s/page** at 4096 image tokens and
-  **10.22 s/page** at 2048 (two pages in 20.4 s at 5.1 GB VRAM): a 1.5–1.9×
-  throughput gain for multi-page PDFs. A single page is not faster, because one
-  request still occupies one slot; output pages stay in document order. On CPU
-  both requests share the same cores, so expect little or no speedup. Images
-  (non-PDF inputs) are always recognized one at a time.
+  small-text fidelity.
+- **Fast:** 2048 image tokens. Roughly 16% faster; Russian table row labels
+  (`БИК`, `Сч. №`) can shift down a row, so verify bank details. `--fast` is
+  the same as `--image-max-tokens 2048`; `--image-max-tokens N` accepts 1–4096,
+  and `--fast` wins when both are given.
+- **Two pages at once:** `--parallel-pages 2` gives a 1.5–1.9× throughput gain
+  on GPU for multi-page PDFs and uses ~5 GB of VRAM. A single page is not
+  faster, CPU may see no gain, and images are still processed one at a time.
 
 ### Advanced paths
 
@@ -525,16 +466,12 @@ Reference machine: RTX 3060 12 GB, Vulkan b12535, Q4_K_M.
   **10–15 minutes**. A 1248×351 crop with 96 output tokens completed in
   **39–45 s** (plus engine startup). Use `--pages`, `--dpi 120`, or a crop for
   quick checks.
-- Download: the 367 MB mmproj took ~30 s on the test connection and resumed from
-  a 50 MB `.part` file; the 3.07 GB Q4 file follows the same path.
-- Peak disk: ~3.4 GB model + ~250 MB runtime + outputs.
 
 CPU mode is a compatibility fallback, not a practical bulk-processing mode on
 typical laptops.
 
 ### Limitations
 
-- **Not a single exe.** PDFium, llama-server and the model must be present.
 - CPU OCR is very slow; there is no quantized CPU-specific optimization.
 - PDF text layers are ignored: every selected page is rasterized and OCRed.
   That is slower than a text extractor but handles scans uniformly.
@@ -556,17 +493,8 @@ typical laptops.
 - `--parallel-pages 2` overlaps requests, not PDF rendering, and needs roughly
   5 GB of VRAM. It does not make a single page faster and may not help on CPU.
   Images (non-PDF inputs) are still processed one at a time.
-- Linux/macOS are exercised by the CI matrix, not on local hardware in this
-  snapshot; only Windows 11 x64 was verified locally.
-- The GUI and CLI download both the model and the runtime (llama-server +
-  PDFium) themselves; the release package also ships `runtime/` next to the
-  executable. Nothing is installed by a hidden script.
 - The model is licensed OpenRAIL-M; commercial use is not promised. See
   [NOTICE](NOTICE).
-- The public repository contains no OCR test documents. `samples/SOURCES.md`
-  documents only the provenance of local fixtures; the files contain personal
-  data and are never published (the whole folder except `SOURCES.md` is
-  gitignored).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -586,30 +514,13 @@ input ─┬─ image ──────────────► JPEG (downsc
                               └────► layout ───► .json (+ _blocks/*.png|md|…)
 ```
 
-- One `llama-server` per job, reused for all pages; it is started on a free
-  localhost port with a unique `--alias`, health-checked for up to 180 s and
-  killed with `taskkill /T /F` and a kill-on-close (`KILL_ON_JOB_CLOSE`) Windows
-  job object (Unix: a process group plus `PR_SET_PDEATHSIG`) on
-  Drop/cancel/crash, so the sidecar does not survive a `taskkill /F` of the CLI
-  or closing the GUI. `/props` or `/v1/models` must confirm the alias or model
-  path before the server is accepted, so a process that wins the free-port race
-  is detected. The sidecar
-  always gets `-np 1` or `-np 2`; two slots use `-c 20000`, and the vision token
-  budget is passed as `LLAMA_ARG_IMAGE_MAX_TOKENS`.
-- The sidecar is a separate, console-hidden process managed by the GUI
-  (in-process inference is out of scope). On Windows, child processes
-  (`llama-server`, `taskkill`, `llama-server --version`) are started with
-  `CREATE_NO_WINDOW`, so the console-less GUI never flashes a window.
-- `--device auto` tries the Vulkan/Metal build first and automatically falls back
-  to the CPU build if startup fails. With `--llama-dir` pointing at a parent of
-  `llama-vulkan` and `llama-cpu`, both builds are enumerated.
-- `--reasoning off` is passed to llama-server; if a build nevertheless puts the
-  answer in `message.reasoning_content`, the client reads it.
-- Request timeout is 600 s/page by default (`--timeout`).
-- `doctor` prints the `llama-server --version` banner (5 s timeout) for every
-  candidate and the PDFium DLL file version alongside the component paths.
-- Sidecar logs live in `%TEMP%/ocr-tool`; empty logs are removed and only the 20
-  newest are kept.
+- One `llama-server` per job, reused for all pages: it starts on a free
+  localhost port, is health-checked, and is killed with its process tree on
+  cancel, crash or closing the GUI.
+- `--device auto` tries the Vulkan/Metal build and falls back to CPU; the
+  sidecar gets `--reasoning off`, and the request timeout is 600 s/page
+  (`--timeout`). `doctor` prints the `llama-server --version` banner for every
+  candidate and the PDFium library version.
 
 ### Pinned components
 
@@ -723,21 +634,14 @@ Packaging (the model is not included):
 `scripts/fetch-runtime.ps1|.sh` download the pinned llama.cpp and PDFium
 archives into `runtime/<target>/` for packaging; GUI and CLI users do not need
 them (**DOWNLOAD ENGINE** / `runtime download` install the same layout).
-`scripts/package.ps1|.sh` copy the executables, `runtime/<target>`,
-`README.md`/`README.ru.md`, `LICENSE`, `CHANGELOG.md` and `NOTICE` into `dist/`.
-GitHub Actions runs the test/build matrix on Windows, Ubuntu and macOS and
-produces the release archives. The signing pipeline is optional
-([docs/signing.md](docs/signing.md)); current assets are unsigned, so Windows
-SmartScreen may warn on first launch.
+`scripts/package.ps1|.sh` copy the executables, `runtime/<target>`, the READMEs,
+`LICENSE`, `CHANGELOG.md` and `NOTICE` into `dist/`. GitHub Actions runs the
+test/build matrix on Windows, Ubuntu and macOS and produces the release
+archives. Signing is optional ([docs/signing.md](docs/signing.md)); current
+assets are unsigned, so Windows SmartScreen may warn on first launch.
 
-`scripts/acceptance.ps1` is the local acceptance test used during development.
-It expects `.tmp/models`, `.tmp/llama`, `.tmp/llama-cpu` and `.tmp/pdfium` and
-the sample files; it checks the recognized substrings, PDF pages, CPU fallback,
-`doctor`, GUI startup, the PE subsystem of both executables
-(`scripts/check-gui-subsystem.ps1`: GUI=2 Windows GUI, CLI=3 console), the GUI
-file log, and the offline `runtime --help` / `runtime verify` commands.
-`scripts/acceptance-runtime.ps1` performs the real ~69 MB runtime download E2E
-(archive SHA-256, `llama-server --version`, `doctor`, CPU OCR).
+`scripts/acceptance.ps1` is the local acceptance test used during development;
+`scripts/acceptance-runtime.ps1` covers a real runtime download end to end.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
