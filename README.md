@@ -241,8 +241,9 @@ Run `ocr-tool-gui.exe` (release) or `cargo run --release -p ocr-gui` from a
 source checkout; no CLI or environment variable is required.
 
 - **Add files.** **ADD FILES** opens a file picker, **ADD FOLDER**
-  adds a folder, and drag and drop works too. Directories are scanned one level
-  deep unless recursion is enabled.
+  adds a folder, `Ctrl+V` or **PASTE** adds an image from the system clipboard,
+  and drag and drop works too. Directories are scanned one level deep unless
+  recursion is enabled.
 - **Job settings.** Output folder (**OUTPUT FOLDER**), format (`MD`, `HTML`,
   `JSON`, `BOTH`, `ALL`), device, DPI, page range, PDF password (masked field),
   recurse toggle and **Block extraction** (off / images only / all blocks).
@@ -259,8 +260,8 @@ source checkout; no CLI or environment variable is required.
 - **Results.** **OPEN FOLDER**, **OPEN HTML**, **OPEN MD**,
   **OPEN JSON**. Each file button appears only when that file exists, so
   **OPEN MD** is absent for an HTML-only or JSON-only job.
-- **Shortcuts.** `Ctrl+O` adds files, `Ctrl+Enter` starts recognition, `Esc`
-  cancels.
+- **Shortcuts.** `Ctrl+O` adds files, `Ctrl+V` pastes an image from the
+  clipboard, `Ctrl+Enter` starts recognition, `Esc` cancels.
 - **Saved preferences.** Output folder, format, device, DPI, speed options and
   preload are stored in `gui-prefs.json` in the app-data folder; passwords and
   document contents are never saved.

@@ -5,6 +5,7 @@
 //! logs; diagnostics are always appended to `gui.log` (see [`gui_log`]).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod clipboard;
 mod demo;
 mod gui_log;
 mod i18n;
@@ -305,6 +306,8 @@ struct OcrApp {
     rx: Option<Receiver<Msg>>,
     progress: f32,
     job_progress: f32,
+    /// A paste release was seen in `raw_input_hook`; consumed by `update`.
+    paste_requested: bool,
     status: String,
     logs: Vec<LogLine>,
     last_report: Option<JobReport>,
@@ -458,6 +461,7 @@ impl OcrApp {
             rx: None,
             progress: 0.0,
             job_progress: 0.0,
+            paste_requested: false,
             status: tr(lang, "Добавьте файлы — начнём с шага 1.").to_string(),
             logs: Vec::new(),
             last_report: None,
@@ -1742,7 +1746,21 @@ impl OcrApp {
 }
 
 impl eframe::App for OcrApp {
+    /// Runs before `egui_ctx.run`, with the previous frame's focus state in
+    /// `ctx`. Ctrl+V with an image in the clipboard is swallowed by
+    /// `egui-winit` (see [`paste_command_released`]), so the release is turned
+    /// into a flag and handled at the start of the next `update`. No clipboard
+    /// access and no status changes happen here.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if !ctx.wants_keyboard_input() && paste_command_released(&raw_input.events) {
+            self.paste_requested = true;
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.paste_requested) {
+            self.paste_clipboard_image();
+        }
         if self.last_title_lang != Some(self.lang) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.lang.title().to_string()));
             self.last_title_lang = Some(self.lang);
@@ -1852,6 +1870,31 @@ fn file_name_of(path: &str) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string())
+}
+
+/// Detect the key *release* of a paste command.
+///
+/// `egui-winit` 0.31 handles the press itself: for Ctrl+V it reads only text
+/// from the clipboard, and when the clipboard holds an image it pushes no
+/// event and returns, so the press never reaches egui. The release is still
+/// forwarded as a regular `Event::Key { pressed: false }`, which is what this
+/// detector uses. `Key::Paste` covers platforms that deliver a dedicated
+/// paste key, and Shift+Insert is the Windows paste shortcut that
+/// `egui-winit` also treats as paste (`is_paste_command`).
+fn paste_command_released(events: &[egui::Event]) -> bool {
+    events.iter().any(|event| match event {
+        egui::Event::Key {
+            key,
+            pressed: false,
+            modifiers,
+            ..
+        } => {
+            (*key == egui::Key::V && modifiers.command)
+                || *key == egui::Key::Paste
+                || (cfg!(target_os = "windows") && *key == egui::Key::Insert && modifiers.shift)
+        }
+        _ => false,
+    })
 }
 
 /// English/Chinese substitution for a Russian interface string.
@@ -2943,6 +2986,88 @@ mod tests {
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let _ = ctx.end_pass();
         assert!(cancel, "Esc must be consumed as Cancel");
+    }
+
+    fn key_event(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn paste_command_is_detected_on_release() {
+        assert!(paste_command_released(&[key_event(
+            egui::Key::V,
+            false,
+            egui::Modifiers::COMMAND
+        )]));
+        assert!(
+            !paste_command_released(&[key_event(egui::Key::V, false, egui::Modifiers::NONE)]),
+            "a plain V release must not paste"
+        );
+        assert!(
+            !paste_command_released(&[key_event(egui::Key::V, true, egui::Modifiers::COMMAND)]),
+            "the press never reaches egui with an image clipboard"
+        );
+        assert!(paste_command_released(&[key_event(
+            egui::Key::Paste,
+            false,
+            egui::Modifiers::NONE
+        )]));
+        assert!(!paste_command_released(&[key_event(
+            egui::Key::Paste,
+            true,
+            egui::Modifiers::NONE
+        )]));
+        assert!(!paste_command_released(&[]));
+        if cfg!(target_os = "windows") {
+            assert!(paste_command_released(&[key_event(
+                egui::Key::Insert,
+                false,
+                egui::Modifiers::SHIFT
+            )]));
+        }
+    }
+
+    #[test]
+    fn raw_input_hook_requests_paste_only_outside_text_fields() {
+        let release_v = || egui::RawInput {
+            events: vec![key_event(egui::Key::V, false, egui::Modifiers::COMMAND)],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+
+        let mut app = OcrApp::new();
+        let mut raw = release_v();
+        <OcrApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw);
+        assert!(
+            app.paste_requested,
+            "without keyboard focus the image paste is ours"
+        );
+
+        let mut text = String::new();
+        ctx.begin_pass(egui::RawInput::default());
+        egui::CentralPanel::default().show(&ctx, |ui| {
+            let response = ui.add(egui::TextEdit::singleline(&mut text));
+            response.request_focus();
+        });
+        let _ = ctx.end_pass();
+        assert!(
+            ctx.wants_keyboard_input(),
+            "a focused TextEdit must report keyboard input"
+        );
+
+        let mut app = OcrApp::new();
+        let mut raw = release_v();
+        <OcrApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw);
+        assert!(
+            !app.paste_requested,
+            "Ctrl+V in a text field must stay with the text widget"
+        );
     }
 
     #[test]

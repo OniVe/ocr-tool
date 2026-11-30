@@ -17,6 +17,7 @@ winres = "0.1"
 
 [dependencies]
 anyhow.workspace = true
+arboard = "3"
 eframe = "0.31"
 egui = "0.31"
 rfd = "0.15"

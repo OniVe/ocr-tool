@@ -20,7 +20,7 @@ use ocr_core::{BlockExtraction, Device, OutputFormat};
 use ocr_engine::{DEFAULT_IMAGE_MAX_TOKENS, FAST_IMAGE_MAX_TOKENS};
 
 use crate::i18n::{self, Lang};
-use crate::{gui_log, prefs, status_text_lang, FailureKind, OcrApp, StatusPhase};
+use crate::{clipboard, gui_log, prefs, status_text_lang, FailureKind, OcrApp, StatusPhase};
 
 // ---------------------------------------------------------------------------
 // Pixel Poetry tokens
@@ -217,7 +217,28 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
             ("Stopping the engine download…", "正在停止引擎下载…")
         }
         "ДОБАВИТЬ ПАПКУ" => ("ADD FOLDER", "添加文件夹"),
+        "ВСТАВИТЬ" => ("PASTE", "粘贴"),
         "ОЧИСТИТЬ" => ("CLEAR", "清空"),
+        "Дождитесь окончания текущего действия, затем добавьте файлы." => (
+            "Wait for the current action to finish, then add files.",
+            "请等待当前操作完成后再添加文件。",
+        ),
+        "Изображение из буфера добавлено. Файлов в списке: {}." => (
+            "Image from the clipboard added. Files in the list: {}.",
+            "已从剪贴板添加图像。列表中的文件数：{}。",
+        ),
+        "В буфере нет изображения." => (
+            "There is no image in the clipboard.",
+            "剪贴板中没有图像。",
+        ),
+        "Не удалось прочитать буфер обмена." => (
+            "Could not read the clipboard.",
+            "无法读取剪贴板。",
+        ),
+        "Не удалось сохранить изображение из буфера." => (
+            "Could not save the clipboard image.",
+            "无法保存剪贴板图像。",
+        ),
         "Список очищен. Добавьте файлы, чтобы начать." => {
             ("List cleared. Add files to start.", "列表已清空。添加文件以开始。")
         }
@@ -228,6 +249,10 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
         "Можно перетащить файл в любое место окна." => (
             "You can drop a file anywhere in the window.",
             "可以将文件拖到窗口中的任意位置。",
+        ),
+        "Или вставьте изображение из буфера: Ctrl+V." => (
+            "Or paste an image from the clipboard: Ctrl+V.",
+            "或从剪贴板粘贴图像：Ctrl+V。",
         ),
         "ПАПКА" => ("FOLDER", "文件夹"),
         "ФОТО" => ("IMAGE", "图片"),
@@ -394,9 +419,9 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
         ),
         "СПРАВКА" => ("HELP", "帮助"),
         "ТРИ ШАГА" => ("THREE STEPS", "三个步骤"),
-        "Добавьте PDF или изображение — можно перетащить в окно." => (
-            "Add a PDF or image — you can drag it into the window.",
-            "添加 PDF 或图片 — 可以直接拖入窗口。",
+        "Добавьте PDF или изображение — перетащите в окно или вставьте из буфера (Ctrl+V)." => (
+            "Add a PDF or image — drag it into the window or paste it from the clipboard (Ctrl+V).",
+            "添加 PDF 或图片 — 拖入窗口，或从剪贴板粘贴（Ctrl+V）。",
         ),
         "Выберите папку для результата и нажмите «Распознать»." => (
             "Choose an output folder and press “Recognize”.",
@@ -2144,6 +2169,17 @@ fn documents_window(app: &mut OcrApp, ui: &mut egui::Ui) {
             {
                 app.pick_folder();
             }
+            if pixel_button(
+                ui,
+                tr(app.lang, "ВСТАВИТЬ"),
+                ButtonKind::Secondary,
+                can_edit,
+            )
+            .on_hover_text("Ctrl+V")
+            .clicked()
+            {
+                app.paste_clipboard_image();
+            }
             if !app.inputs.is_empty()
                 && pixel_button(
                     ui,
@@ -2177,6 +2213,11 @@ fn documents_window(app: &mut OcrApp, ui: &mut egui::Ui) {
             ));
             ui.label(mono_text(
                 tr(app.lang, "Можно перетащить файл в любое место окна."),
+                9.0,
+                MUTED,
+            ));
+            ui.label(mono_text(
+                tr(app.lang, "Или вставьте изображение из буфера: Ctrl+V."),
                 9.0,
                 MUTED,
             ));
@@ -3318,7 +3359,8 @@ fn help_window(app: &mut OcrApp, ctx: &egui::Context) {
                             "1",
                             tr(
                                 app.lang,
-                                "Добавьте PDF или изображение — можно перетащить в окно.",
+                                "Добавьте PDF или изображение — перетащите в окно или вставьте \
+                                 из буфера (Ctrl+V).",
                             ),
                         ),
                         (
@@ -3765,6 +3807,60 @@ pub(crate) fn progress_text_lang(
 
 /// Opening helpers keep every filesystem/dialog call out of the drawing code.
 impl OcrApp {
+    /// Add an image copied to the system clipboard as a temporary PNG. Shared
+    /// by the PASTE button and the Ctrl+V release hook (`OcrApp::raw_input_hook`
+    /// sets `paste_requested`, `update` consumes it); the busy check covers
+    /// both paths, so a running job is never disturbed.
+    pub(crate) fn paste_clipboard_image(&mut self) {
+        if self.running || self.downloading || self.runtime_downloading {
+            self.status = tr(
+                self.lang,
+                "Дождитесь окончания текущего действия, затем добавьте файлы.",
+            )
+            .to_string();
+            return;
+        }
+        let image = match clipboard::read_clipboard_image() {
+            Ok(Some(image)) => image,
+            Ok(None) => {
+                self.status = tr(self.lang, "В буфере нет изображения.").to_string();
+                return;
+            }
+            Err(error) => {
+                self.status = tr(self.lang, "Не удалось прочитать буфер обмена.").to_string();
+                self.log(format!("error: cannot read the clipboard: {error:#}"), true);
+                return;
+            }
+        };
+        match clipboard::save_clipboard_png(
+            &clipboard::clipboard_dir(),
+            image.width,
+            image.height,
+            &image.rgba,
+            clipboard::now_ms(),
+        ) {
+            Ok(path) => {
+                self.log(format!("clipboard image saved: {}", path.display()), false);
+                self.add_paths([path]);
+                self.status = fill(
+                    trf(
+                        self.lang,
+                        "Изображение из буфера добавлено. Файлов в списке: {}.",
+                    ),
+                    &[&self.inputs.len()],
+                );
+            }
+            Err(error) => {
+                self.status =
+                    tr(self.lang, "Не удалось сохранить изображение из буфера.").to_string();
+                self.log(
+                    format!("error: cannot save the clipboard image: {error:#}"),
+                    true,
+                );
+            }
+        }
+    }
+
     pub(crate) fn pick_files(&mut self) {
         if let Some(files) = rfd::FileDialog::new()
             .add_filter(

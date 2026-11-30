@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- GUI: paste an image from the system clipboard with `Ctrl+V` or the
+  **PASTE** button. The image is saved as a temporary PNG and added to the
+  document list.
+
 ### Notes
 
 - The release workflow now uses the static `.github/release-body.md` as the
