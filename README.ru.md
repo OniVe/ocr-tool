@@ -108,12 +108,13 @@
 
 ### Статус
 
-Версия **0.1.0**. Локально собрано и проверено на **Windows 11 x64**, Rust 1.99
+Версия **0.2.0**. Локально собрано и проверено на **Windows 11 x64**, Rust 1.99
 MSVC, NVIDIA RTX 3060 12 ГБ (сборка Vulkan), llama.cpp **b12535**, PDFium
-**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. **216** тестов
-workspace проходят на Windows; Linux и macOS проверяются в CI-матрице
-(`.github/workflows/ci.yml`), а не на локальном железе. Текущие архивы **без
-подписи**, установщика нет.
+**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. **221** тест
+workspace проходит на Windows; Linux и macOS проверяются в CI-матрице
+(`.github/workflows/ci.yml`), а не на локальном железе. Архивы v0.2.0 **без
+подписи**, но с `SHA256SUMS` и build provenance attestations GitHub;
+установщика нет.
 
 ### Стек
 
@@ -154,7 +155,7 @@ Q8_0).
 
 1. Скачайте последний релиз из
    [Releases](https://github.com/onive/ocr-tool/releases):
-   `ocr-tool-0.1.0-windows-x64.zip` для Windows, `.tar.gz` — для Linux/macOS.
+   `ocr-tool-0.2.0-windows-x64.zip` для Windows, `.tar.gz` — для Linux/macOS.
 2. Распакуйте в любую папку — установщика нет, права администратора не нужны.
 3. Запустите `ocr-tool-gui.exe` (Windows) или GUI-бинарник из распакованной
    папки.
@@ -580,10 +581,12 @@ runtime (кнопка GUI **СКАЧАТЬ ДВИЖОК** или `runtime downlo
 
 - [x] 0.1.0 — офлайн-конвейер CLI + GUI, вывод MD/HTML/JSON, файлы блоков,
   профили Качество/Быстро, две страницы одновременно, предзагрузка модели.
+- [x] 0.2.0 — вставка изображения из буфера обмена в GUI; релизные
+  `SHA256SUMS`/`.sha256` sidecars и build provenance attestations.
 - [x] CI-матрица тестов и сборки на Windows, Ubuntu и macOS; релизные архивы с
   закреплённым runtime.
-- [ ] Укрепление release workflow: воспроизводимые закреплённые загрузки и
-  хранение артефактов.
+- [x] Укрепление release workflow: закреплённые загрузки runtime,
+  `SHA256SUMS`/sidecars и build provenance attestations.
 - [x] Опциональный пайплайн подписи Authenticode/Developer ID.
 - [ ] Включить подпись для публичных релизов (сертификаты + секреты репозитория).
 - [ ] Установщики (MSI/NSIS в Windows, `.dmg` в macOS).
@@ -618,7 +621,7 @@ runtime (кнопка GUI **СКАЧАТЬ ДВИЖОК** или `runtime downlo
 
 ```bash
 cargo fmt --all -- --check
-cargo test --workspace   # 216 тестов
+cargo test --workspace   # 221 тест
 cargo build --release
 ```
 

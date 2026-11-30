@@ -6,8 +6,9 @@ Without them the workflow prints a warning and publishes unsigned archives, so
 missing certificates never break a release.
 
 **Current status:** the `v0.1.0` release assets were built before the signing
-pipeline existed and are **unsigned**. Releases produced after the secrets below
-are configured will be signed.
+pipeline existed. `v0.2.0` is the first release built by the current workflow,
+but the signing secrets are not configured, so its archives are **unsigned** as
+well. Releases produced after the secrets below are configured will be signed.
 
 - Windows: Authenticode (SHA-256, RFC 3161 timestamp from DigiCert).
 - macOS: Developer ID Application signature with the hardened runtime, plus

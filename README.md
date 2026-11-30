@@ -109,12 +109,13 @@ everything runs offline.
 
 ### Status
 
-Version **0.1.0**. Locally built and tested on **Windows 11 x64**, Rust 1.99
+Version **0.2.0**. Locally built and tested on **Windows 11 x64**, Rust 1.99
 MSVC, NVIDIA RTX 3060 12 GB (Vulkan build), llama.cpp **b12535**, PDFium
-**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. The **216**
+**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. The **221**
 workspace tests pass on Windows; Linux and macOS are covered by the CI matrix
-(`.github/workflows/ci.yml`), not local hardware. The current archives are
-**unsigned**, and there is no installer.
+(`.github/workflows/ci.yml`), not local hardware. The v0.2.0 archives are
+**unsigned**, but ship with `SHA256SUMS` and GitHub build provenance
+attestations; there is no installer.
 
 ### Built With
 
@@ -155,7 +156,7 @@ download it explicitly on request.
 
 1. Download the latest release from
    [Releases](https://github.com/onive/ocr-tool/releases):
-   `ocr-tool-0.1.0-windows-x64.zip` for Windows, a `.tar.gz` archive for
+   `ocr-tool-0.2.0-windows-x64.zip` for Windows, a `.tar.gz` archive for
    Linux/macOS.
 2. Unpack it anywhere — there is no installer and no admin rights are needed.
 3. Run `ocr-tool-gui.exe` (Windows) or the GUI binary from the unpacked folder.
@@ -580,10 +581,12 @@ protect them accordingly.
 
 - [x] 0.1.0 — offline CLI + GUI pipeline, MD/HTML/JSON output, block assets,
   Quality/Fast profiles, two pages at once, model preload.
+- [x] 0.2.0 — paste an image from the clipboard in the GUI; release
+  `SHA256SUMS`/`.sha256` sidecars and build provenance attestations.
 - [x] CI test/build matrix on Windows, Ubuntu and macOS; release archives with
   the pinned runtime.
-- [ ] Release workflow hardening: reproducible pinned downloads and artifact
-  retention.
+- [x] Release workflow hardening: pinned runtime downloads, `SHA256SUMS`/sidecars
+  and build provenance attestations.
 - [x] Optional Authenticode/Developer ID signing pipeline.
 - [ ] Enable signing for public releases (certificates + repository secrets).
 - [ ] Installers (MSI/NSIS on Windows, `.dmg` on macOS).
@@ -618,7 +621,7 @@ wall yet — every PR is listed in the repository history.
 
 ```bash
 cargo fmt --all -- --check
-cargo test --workspace   # 216 tests
+cargo test --workspace   # 221 tests
 cargo build --release
 ```
 

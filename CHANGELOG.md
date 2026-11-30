@@ -7,11 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-30
+
 ### Added
 
 - GUI: paste an image from the system clipboard with `Ctrl+V` or the
   **PASTE** button. The image is saved as a temporary PNG and added to the
   document list.
+- 221 workspace tests.
 
 ### Notes
 
@@ -57,5 +60,6 @@ First public release.
   `docs/signing.md`. It is enabled by repository secrets; the `v0.1.0` assets
   were built without it and are unsigned.
 
-[Unreleased]: https://github.com/onive/ocr-tool/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/onive/ocr-tool/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/onive/ocr-tool/releases/tag/v0.2.0
 [0.1.0]: https://github.com/onive/ocr-tool/releases/tag/v0.1.0

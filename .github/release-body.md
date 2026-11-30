@@ -1,27 +1,18 @@
-## [0.1.0](https://github.com/OniVe/ocr-tool/releases/tag/v0.1.0)
+## [0.2.0](https://github.com/onive/ocr-tool/releases/tag/v0.2.0)
 
-Первый публичный релиз: локальное OCR для PDF и изображений на Chandra OCR 2 — CLI и GUI, офлайн, EN/RU/ZH.
+Вставка изображений из буфера обмена в GUI; остальной OCR-функционал без изменений.
 
 **Что нового**
 
-- **PDF и изображения**: PDF через PDFium и PNG/JPEG/TIFF/WebP/BMP; диапазон страниц, DPI, пароль PDF, рекурсивный обход папок
-- **Форматы вывода**: Markdown, standalone HTML и layout JSON; опциональные ассеты по блокам — PNG-кропы и HTML/CSV/TEX/TXT
-- **Скорость**: профили Quality (4096 image tokens) и Fast (2048), две страницы PDF распознаются параллельно
-- **Модель в памяти**: preload включён по умолчанию — модель остаётся загруженной между задачами
-- **Интерфейс**: пиксельный UI с кастомным заголовком, панель первичной настройки и сохранение предпочтений
-- **Языки**: EN/RU/ZH для интерфейса и распознавания, включая русские документы
-- **Офлайн**: runtime (llama.cpp) и PDFium уже в архиве, модель скачивается один раз с проверкой SHA-256
+- **Вставка из буфера**: `Ctrl+V` или кнопка **ВСТАВИТЬ** добавляет изображение из системного буфера обмена. Оно сохраняется как временный PNG и работает как обычный входной файл — с теми же форматами вывода, профилями и извлечением блоков.
 
 **Установка**
 
-- Windows: скачать `ocr-tool-0.1.0-windows-x64.zip`, распаковать, запустить `ocr-tool-gui.exe`.
-- Linux/macOS: скачать `.tar.gz`, распаковать, запустить `ocr-tool-gui`.
-- Модель скачивается при первом запуске (~3.4 GB); runtime/PDFium уже в архиве.
-- Контрольные суммы: `certutil -hashfile <файл> SHA256` (Windows) или `sha256sum -c <файл>.sha256` / `sha256sum -c SHA256SUMS` (Linux/macOS).
-- Аттестации: `gh attestation verify <файл> -R onive/ocr-tool` — для релизов, собранных обновлённым workflow; у `v0.1.0` аттестаций пока нет, доступны checksums.
-- Архивы **unsigned** (Authenticode/Developer ID не настроены); SHA256/attestation не убирают SmartScreen/Gatekeeper.
+- Windows: скачать `ocr-tool-0.2.0-windows-x64.zip`, распаковать, запустить `ocr-tool-gui.exe`.
+- Linux/macOS: скачать `ocr-tool-0.2.0-linux-x64.tar.gz` или `ocr-tool-0.2.0-macos-arm64.tar.gz`, распаковать, запустить `ocr-tool-gui`.
+- Модель скачивается при первом запуске (~3.4 ГБ); runtime/PDFium уже в архиве.
+- Контрольные суммы: в этом релизе опубликованы общий `SHA256SUMS` и `.sha256` sidecar для каждого архива; проверка — `sha256sum -c SHA256SUMS` (Linux/macOS) или `certutil -hashfile <файл> SHA256` (Windows).
+- Аттестации: `gh attestation verify <файл> -R onive/ocr-tool` — build provenance для архивов этого релиза.
+- Архивы **unsigned** (секреты Authenticode/Developer ID не заданы); SHA256/attestation не убирают предупреждения SmartScreen/Gatekeeper.
 
-Артефакты — три платформы: 3 архива, общий `SHA256SUMS` и `.sha256` sidecar для каждого архива;
-у `v0.1.0` sidecars и `SHA256SUMS` добавлены вручную, аттестаций нет.
-
-Подробности — в [CHANGELOG.md](https://github.com/OniVe/ocr-tool/blob/master/CHANGELOG.md).
+Подробности — в [CHANGELOG.md](https://github.com/onive/ocr-tool/blob/master/CHANGELOG.md).

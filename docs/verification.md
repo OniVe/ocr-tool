@@ -10,10 +10,12 @@ platform archives:
   created by `actions/attest-build-provenance@v2` and stored in the repository.
 
 **Current status:** `v0.1.0` was built before the attestation pipeline; its
-`SHA256SUMS` and `.sha256` sidecars were added manually, but it has **no**
-provenance attestations. Releases from the next tag include attestations as
-well. Archives are still **unsigned** unless the optional Authenticode/Developer
-ID secrets are configured; see [docs/signing.md](signing.md).
+`SHA256SUMS` and `.sha256` sidecars were added manually, and it has **no**
+provenance attestations. `v0.2.0` is the first release built by the current
+workflow: it publishes `SHA256SUMS`, a `.sha256` sidecar for every archive and
+GitHub build provenance attestations. Both releases are **unsigned** because the
+optional Authenticode/Developer ID secrets are not configured; see
+[docs/signing.md](signing.md).
 
 ## 1. Download the archive and checksums
 
@@ -90,8 +92,8 @@ could be replaced together with the archive. The attestation binds the archive
 digest to the GitHub Actions workflow run that built it.
 
 This step does not apply to `v0.1.0`: it has no attestations, so only the
-checksum in section 2 can be checked. The command below works from the next
-tag on.
+checksum in section 2 can be checked. The command below works for `v0.2.0` and
+later tags.
 
 Install the [GitHub CLI](https://cli.github.com/) (the `attestation` command
 appeared in `gh` 2.49) and run, in the folder with the downloaded archive:

@@ -2625,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "ocr-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "ocr-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2659,7 +2659,7 @@ dependencies = [
 
 [[package]]
 name = "ocr-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -2672,7 +2672,7 @@ dependencies = [
 
 [[package]]
 name = "ocr-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "ocr-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2708,7 +2708,7 @@ dependencies = [
 
 [[package]]
 name = "ocr-pdf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "image",
