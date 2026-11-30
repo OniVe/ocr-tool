@@ -4,11 +4,14 @@
 //! the system clipboard is validated, written as a temporary PNG and then
 //! added through the regular [`crate::OcrApp::add_paths`] path.
 //!
-//! Lifecycle: a pasted file stays in the session list until the window closes,
-//! so saving never removes old clipboard files. Files older than 24 hours are
-//! removed once when the real GUI starts ([`cleanup_old`]), and files pasted
-//! during the session are removed by [`crate::OcrApp`]'s `Drop` through
-//! [`remove_files`]. On Unix the folder is `0700` and the files are `0600`.
+//! Lifecycle: every GUI instance owns a private `session-<pid>-<ms>` folder
+//! under the per-user cache directory (`base_dir`), so one instance can never
+//! delete another one's pasted file. A `.lock` in the session folder is held
+//! for the process lifetime; [`cleanup_sessions`] only removes sessions older
+//! than 24 hours whose lock can be acquired. A pasted file stays in the session
+//! list until the window closes, and [`crate::OcrApp`]'s `Drop` removes it
+//! through [`remove_files`] only when the worker has actually finished. On Unix
+//! the directories are `0700` and the files are `0600`.
 //!
 //! Only [`read_clipboard_image`] touches the OS clipboard; it is called from
 //! runtime code and never from tests (headless CI has no clipboard).
@@ -17,15 +20,18 @@
 //! holds an image, so the GUI detects the key release in
 //! [`crate::OcrApp::raw_input_hook`] instead of a regular shortcut.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
+use fs2::FileExt;
 
-/// Files older than this are removed once at GUI startup.
+/// Sessions older than this are removed once at GUI startup, unless their
+/// `.lock` is still held by a live process.
 const MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 const PREFIX: &str = "clipboard-";
+const SESSION_PREFIX: &str = "session-";
 const EXTENSION: &str = "png";
 /// Upper bound for the collision suffix loop; a thousand pastes into the same
 /// millisecond cannot happen in practice.
@@ -38,9 +44,143 @@ pub(crate) struct ClipboardImage {
     pub(crate) rgba: Vec<u8>,
 }
 
-/// Folder for pasted images: `%TEMP%/ocr-tool/clipboard` on Windows.
-pub(crate) fn clipboard_dir() -> PathBuf {
-    std::env::temp_dir().join("ocr-tool").join("clipboard")
+/// Root folder for clipboard sessions: `<cache>/ocr-tool/clipboard`
+/// (`%LOCALAPPDATA%` on Windows, `~/.cache` on Unix). The fallback to the
+/// system temp folder only happens when the platform cache directory is not
+/// known.
+pub(crate) fn base_dir() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("ocr-tool")
+        .join("clipboard")
+}
+
+/// One GUI process's private clipboard folder. The lock file is held for the
+/// whole process lifetime and tells the startup cleaner that the session is
+/// alive.
+pub(crate) struct Session {
+    pub(crate) dir: PathBuf,
+    pub(crate) lock: File,
+}
+
+/// Create the private session folder for this process and lock it. The GUI
+/// falls back to refusing paste when this fails; it must never write through a
+/// symlinked path.
+pub(crate) fn start_session() -> Result<Session> {
+    start_session_in(base_dir())
+}
+
+/// Testable core of [`start_session`]. Checks the cache root (`.../ocr-tool`)
+/// and the clipboard root as well as the new session folder.
+pub(crate) fn start_session_in(base: PathBuf) -> Result<Session> {
+    if let Some(root) = base.parent() {
+        ensure_private_dir(root)?;
+    }
+    ensure_private_dir(&base)?;
+
+    let pid = std::process::id();
+    let stamp = now_ms();
+    let mut last_error = None;
+    for attempt in 0..MAX_NAME_ATTEMPTS {
+        let name = if attempt == 0 {
+            format!("{SESSION_PREFIX}{pid}-{stamp}")
+        } else {
+            format!("{SESSION_PREFIX}{pid}-{stamp}-{attempt}")
+        };
+        let dir = base.join(name);
+        ensure_private_dir(&dir)?;
+        let lock_path = dir.join(".lock");
+        match open_lock(&lock_path).and_then(|file| {
+            file.try_lock_exclusive().with_context(|| {
+                format!("cannot lock the clipboard session {}", lock_path.display())
+            })?;
+            Ok(file)
+        }) {
+            Ok(lock) => return Ok(Session { dir, lock }),
+            // The name can only collide with another session created in the
+            // same millisecond; try the next suffix instead of sharing a folder.
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        anyhow::anyhow!("cannot create a clipboard session in {}", base.display())
+    }))
+}
+
+fn open_lock(path: &Path) -> Result<File> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            bail!(
+                "refusing to use symlinked clipboard lock {}",
+                path.display()
+            );
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            bail!("clipboard lock is not a file: {}", path.display());
+        }
+        _ => {}
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
+        .open(path)
+        .with_context(|| format!("cannot create the clipboard lock {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("cannot restrict permissions of {}", path.display()))?;
+    }
+    Ok(file)
+}
+
+/// Create `path` if needed and make it private. A symlink is rejected at every
+/// component the caller asks about; a non-directory is rejected too, so a paste
+/// can never follow an attacker-controlled link out of the clipboard tree.
+pub(crate) fn ensure_private_dir(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                bail!(
+                    "refusing to use symlinked clipboard path {}",
+                    path.display()
+                );
+            }
+            if !metadata.is_dir() {
+                bail!("clipboard path is not a directory: {}", path.display());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(path).with_context(|| {
+                format!("cannot create the clipboard folder {}", path.display())
+            })?;
+            // Re-check after creation: another process could have replaced the
+            // new path with a symlink between the two calls.
+            let metadata = std::fs::symlink_metadata(path)
+                .with_context(|| format!("cannot inspect {}", path.display()))?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                bail!("refusing to use unsafe clipboard path {}", path.display());
+            }
+        }
+        Err(error) => {
+            return Err(anyhow::Error::new(error).context(format!(
+                "cannot inspect the clipboard folder {}",
+                path.display()
+            )));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("cannot restrict permissions of {}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// Current Unix time in milliseconds, clamped to `u64`.
@@ -175,7 +315,7 @@ fn restrict_dir_permissions(dir: &Path) {
 }
 
 /// Best-effort removal of the files pasted during this session. Used when the
-/// window closes so pasted PII does not stay in the temp folder. Only the
+/// window closes so pasted PII does not stay in the session folder. Only the
 /// listed paths are touched; a file that is already gone is not an error.
 pub(crate) fn remove_files(paths: &[PathBuf]) -> usize {
     let mut removed = 0;
@@ -189,13 +329,13 @@ pub(crate) fn remove_files(paths: &[PathBuf]) -> usize {
     removed
 }
 
-/// Best-effort removal of `clipboard-<unix_ms>[-<n>].png` files older than
-/// 24 hours. Called once when the GUI starts, never from a paste: a file that
-/// is still in the session list must not disappear mid-session. Names without
-/// a numeric timestamp (other programs, or another extension) are never
-/// touched.
-pub(crate) fn cleanup_old(dir: &Path, now_ms: u64) -> usize {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+/// Best-effort removal of `session-<pid>-<unix_ms>` folders older than 24
+/// hours whose `.lock` is not held by a live process. A locked session is left
+/// alone even when its timestamp is old: only the startup cleaner of another
+/// instance can see it, and that instance may still be running. Root-level
+/// `clipboard-*.png` files from the pre-session layout are deliberately kept.
+pub(crate) fn cleanup_sessions(base: &Path, now_ms: u64) -> usize {
+    let Ok(entries) = std::fs::read_dir(base) else {
         return 0;
     };
     let mut removed = 0;
@@ -204,23 +344,37 @@ pub(crate) fn cleanup_old(dir: &Path, now_ms: u64) -> usize {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        let Some(timestamp) = timestamp_of(name) else {
+        let Some(timestamp) = session_timestamp_of(name) else {
             continue;
         };
         if now_ms.saturating_sub(timestamp) <= MAX_AGE_MS {
             continue;
         }
-        if path.is_file() && std::fs::remove_file(&path).is_ok() {
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            continue;
+        }
+        let Ok(lock) = open_lock(&path.join(".lock")) else {
+            continue;
+        };
+        if lock.try_lock_exclusive().is_err() {
+            // A live instance owns this session.
+            continue;
+        }
+        drop(lock);
+        if std::fs::remove_dir_all(&path).is_ok() {
             removed += 1;
         }
     }
     removed
 }
 
-/// Timestamp encoded in a pasted-image file name, if it matches the pattern.
-fn timestamp_of(name: &str) -> Option<u64> {
-    let stem = name.strip_prefix(PREFIX)?.strip_suffix(".png")?;
-    stem.split('-').next()?.parse().ok()
+/// Timestamp encoded in a session folder name (`session-<pid>-<unix_ms>[-<n>]`).
+fn session_timestamp_of(name: &str) -> Option<u64> {
+    let rest = name.strip_prefix(SESSION_PREFIX)?;
+    rest.split('-').nth(1)?.parse().ok()
 }
 
 #[cfg(test)]
@@ -347,40 +501,102 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("clipboard");
-        let path = save_clipboard_png(&dir, 4, 4, &rgba(4, 4), 1_700_000_000_000).unwrap();
+        let base = tmp.path().join("ocr-tool").join("clipboard");
+        let session = start_session_in(base.clone()).unwrap();
+        let path = save_clipboard_png(&session.dir, 4, 4, &rgba(4, 4), 1_700_000_000_000).unwrap();
 
-        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let base_mode = std::fs::metadata(&base).unwrap().permissions().mode() & 0o777;
+        let session_mode = std::fs::metadata(&session.dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let lock_mode = std::fs::metadata(session.dir.join(".lock"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(dir_mode, 0o700, "the clipboard folder must be private");
+        assert_eq!(base_mode, 0o700, "the clipboard root must be private");
+        assert_eq!(session_mode, 0o700, "the session folder must be private");
+        assert_eq!(lock_mode, 0o600, "the session lock must be private");
         assert_eq!(file_mode, 0o600, "a pasted file must be private");
     }
 
+    #[cfg(unix)]
     #[test]
-    fn cleanup_removes_only_old_clipboard_files() {
+    fn ensure_private_dir_and_start_session_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
         let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = tmp.path().join("link");
+        symlink(&real, &link).unwrap();
+        assert!(
+            ensure_private_dir(&link).is_err(),
+            "ensure_private_dir must refuse a symlink"
+        );
+
+        let root = tmp.path().join("cache").join("ocr-tool");
+        std::fs::create_dir_all(&root).unwrap();
+        let base = root.join("clipboard");
+        symlink(&real, &base).unwrap();
+        assert!(
+            start_session_in(base).is_err(),
+            "start_session must refuse a symlinked clipboard root"
+        );
+    }
+
+    #[test]
+    fn session_directories_are_unique() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("ocr-tool").join("clipboard");
+        let first = start_session_in(base.clone()).unwrap();
+        let second = start_session_in(base).unwrap();
+
+        assert_ne!(first.dir, second.dir);
+        assert!(first.dir.is_dir() && second.dir.is_dir());
+        assert!(
+            first.dir.join(".lock").exists() && second.dir.join(".lock").exists(),
+            "every session must have a lock file"
+        );
+    }
+
+    #[test]
+    fn cleanup_sessions_skips_locked_and_removes_stale_sessions() {
+        use fs2::FileExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
         let now = 1_700_000_000_000u64;
         let old = now - 25 * 60 * 60 * 1000;
-        let fresh = now - 60 * 60 * 1000;
-        let old_path = tmp.path().join(format!("clipboard-{old}.png"));
-        let fresh_path = tmp.path().join(format!("clipboard-{fresh}.png"));
-        let foreign = tmp.path().join("notes.png");
-        let foreign_clipboard = tmp.path().join("clipboard-notes.png");
-        for path in [&old_path, &fresh_path, &foreign, &foreign_clipboard] {
-            std::fs::write(path, b"x").unwrap();
+        let locked = base.join(format!("session-1-{old}"));
+        let unlocked = base.join(format!("session-1-{old}-1"));
+        let fresh = base.join(format!("session-2-{}", now - 60 * 60 * 1000));
+        let legacy = base.join(format!("clipboard-{old}.png"));
+        for dir in [&locked, &unlocked, &fresh] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("clipboard-1.png"), b"x").unwrap();
         }
+        std::fs::write(&legacy, b"x").unwrap();
 
-        assert_eq!(cleanup_old(tmp.path(), now), 1);
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(locked.join(".lock"))
+            .unwrap();
+        lock.try_lock_exclusive().unwrap();
+
+        assert_eq!(cleanup_sessions(base, now), 1);
+        assert!(locked.exists(), "a live locked session must be kept");
+        assert!(!unlocked.exists(), "a stale unlocked session is removed");
+        assert!(fresh.exists(), "a fresh session is kept");
         assert!(
-            !old_path.exists(),
-            "a pasted file older than 24 h is removed"
+            legacy.exists(),
+            "pre-session clipboard files are deliberately kept"
         );
-        assert!(fresh_path.exists(), "a fresh pasted file is kept");
-        assert!(foreign.exists(), "a foreign file is kept");
-        assert!(
-            foreign_clipboard.exists(),
-            "a foreign file with our prefix is kept when its name has no timestamp"
-        );
+        drop(lock);
     }
 
     #[test]

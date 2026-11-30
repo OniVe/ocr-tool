@@ -9,6 +9,11 @@ platform archives:
 - **GitHub build provenance attestations** — one Sigstore bundle per archive,
   created by `actions/attest-build-provenance@v2` and stored in the repository.
 
+The runtime input archives downloaded by `scripts/fetch-runtime.ps1` and
+`scripts/fetch-runtime.sh` (llama.cpp and PDFium, for every target) are verified
+against the SHA-256 and size pins in `crates/ocr-app/src/runtime.rs` before
+extraction; a mismatch deletes the file and fails the script.
+
 **Current status:** `v0.1.0` was built before the attestation pipeline; its
 `SHA256SUMS` and `.sha256` sidecars were added manually, and it has **no**
 provenance attestations. `v0.2.0` is the first release built by the current

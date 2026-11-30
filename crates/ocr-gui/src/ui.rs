@@ -231,6 +231,10 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
             "There is no image in the clipboard.",
             "剪贴板中没有图像。",
         ),
+        "Буфер обмена недоступен." => (
+            "The clipboard is unavailable.",
+            "剪贴板不可用。",
+        ),
         "Не удалось прочитать буфер обмена." => (
             "Could not read the clipboard.",
             "无法读取剪贴板。",
@@ -3814,6 +3818,24 @@ impl OcrApp {
     /// to the session list until the window closes: it is never cleaned up by a
     /// later paste, and `Drop for OcrApp` removes it on exit.
     pub(crate) fn paste_clipboard_image(&mut self) {
+        if !self.clipboard_ready {
+            self.status = tr(self.lang, "Буфер обмена недоступен.").to_string();
+            self.log(
+                "warning: clipboard paste is unavailable: no private session".to_string(),
+                true,
+            );
+            return;
+        }
+        let dir = self.clipboard_dir.clone();
+        self.paste_clipboard_image_with(clipboard::read_clipboard_image, &dir);
+    }
+
+    /// Testable paste core: the clipboard reader and the destination folder are
+    /// injected so tests never touch the real clipboard or cache directory.
+    pub(crate) fn paste_clipboard_image_with<R>(&mut self, read: R, dir: &Path)
+    where
+        R: FnOnce() -> anyhow::Result<Option<clipboard::ClipboardImage>>,
+    {
         if self.running || self.downloading || self.runtime_downloading {
             self.status = tr(
                 self.lang,
@@ -3822,7 +3844,7 @@ impl OcrApp {
             .to_string();
             return;
         }
-        let image = match clipboard::read_clipboard_image() {
+        let image = match read() {
             Ok(Some(image)) => image,
             Ok(None) => {
                 self.status = tr(self.lang, "В буфере нет изображения.").to_string();
@@ -3835,7 +3857,7 @@ impl OcrApp {
             }
         };
         match clipboard::save_clipboard_png(
-            &clipboard::clipboard_dir(),
+            dir,
             image.width,
             image.height,
             &image.rgba,

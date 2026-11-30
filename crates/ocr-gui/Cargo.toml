@@ -25,6 +25,7 @@ open = "5"
 serde.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
+fs2 = "0.4"
 sys-locale = "0.3"
 image.workspace = true
 ocr-core = { path = "../ocr-core" }

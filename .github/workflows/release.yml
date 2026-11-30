@@ -14,6 +14,12 @@ env:
   LLAMA_VERSION: b12535
   PDFIUM_TAG: chromium/8165
 
+# Serialize releases for the same ref; a re-run must not race the first run's
+# artifact upload or release update.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     name: build-${{ matrix.target }}
@@ -148,6 +154,7 @@ jobs:
             dist/*.zip
             dist/*.tar.gz
           if-no-files-found: error
+          overwrite: true
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
@@ -197,8 +204,14 @@ jobs:
             done < dist/SHA256SUMS
           } > body.md
 
-      - name: Create GitHub release
+      - name: Create or update GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME Release of ocr-tool" --notes-file body.md
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME Release of ocr-tool" --notes-file body.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME Release of ocr-tool" --notes-file body.md
+          fi

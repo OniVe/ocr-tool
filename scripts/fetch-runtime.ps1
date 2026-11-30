@@ -27,6 +27,21 @@ $PdfiumTag = "chromium/8165"
 $Root = Split-Path -Parent $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $Root "runtime" }
 
+# SHA-256 and size pins for every input archive. Keep in sync with
+# crates/ocr-app/src/runtime.rs; the same table is enforced by
+# scripts/fetch-runtime.sh.
+$Pins = @{
+    "https://github.com/ggml-org/llama.cpp/releases/download/b12535/llama-b12535-bin-win-vulkan-x64.zip" = @{ Sha256 = "2bb0ca4bc24f3d5442891ddf310cd6372c1591cfea1cbb08952f08a7f705c803"; Size = 39456320 }
+    "https://github.com/ggml-org/llama.cpp/releases/download/b12535/llama-b12535-bin-win-cpu-x64.zip" = @{ Sha256 = "595522a63267853c71460c0d5f021d44a0642852f28e65532ddaab65c584aab1"; Size = 25696689 }
+    "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8165/pdfium-win-x64.tgz" = @{ Sha256 = "ca7338ae7779b8b1b82f4580305c4d762d214f8df1d54b47647fe3cc75989ded"; Size = 4043420 }
+    "https://github.com/ggml-org/llama.cpp/releases/download/b12535/llama-b12535-bin-ubuntu-vulkan-x64.tar.gz" = @{ Sha256 = "35da5b8e8dad996ed0d7c423188a72eaf71511231487d7b1e94e7319900d7cc2"; Size = 37487740 }
+    "https://github.com/ggml-org/llama.cpp/releases/download/b12535/llama-b12535-bin-ubuntu-x64.tar.gz" = @{ Sha256 = "5cc6b603996adfe38108d3c76e37308736b034c959ca1c0353cd82af8db305d5"; Size = 23899232 }
+    "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8165/pdfium-linux-x64.tgz" = @{ Sha256 = "ba7865e16c0271daab75256790be06c26272190afe6e2a70eae0bb39bb99089c"; Size = 3951977 }
+    "https://github.com/ggml-org/llama.cpp/releases/download/b12535/llama-b12535-bin-macos-arm64.tar.gz" = @{ Sha256 = "3486ab83d0e561e1771b1eafc6719804d89fb74e81c47aab7c1a418c96e6b532"; Size = 17335652 }
+    "https://github.com/ggml-org/llama.cpp/releases/download/b12535/llama-b12535-bin-macos-x64.tar.gz" = @{ Sha256 = "f2a73ce33821adec95fb123d2ac8776ac0f70fab47c64bb1a84ccdcf4f96cd67"; Size = 13109389 }
+    "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8165/pdfium-mac-univ.tgz" = @{ Sha256 = "80d88c4bec1876e04448523b76d1a70ece00bbc33e15301419d4fb9d2f8cc895"; Size = 7394247 }
+}
+
 function Resolve-Target {
     param([string]$Requested)
     if ($Requested -ne "auto") { return $Requested }
@@ -90,6 +105,26 @@ function Invoke-Download {
     Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing
 }
 
+# Verify a cached or freshly downloaded archive against the pinned size and
+# SHA-256 before it is unpacked. A mismatch deletes the file and stops the
+# script: the runtime never ships an archive that is not byte-for-byte pinned.
+function Assert-PinnedArchive {
+    param([string]$Path, [string]$Url)
+    $pin = $Pins[$Url]
+    if (-not $pin) { throw "no pinned checksum for runtime archive $Url" }
+    $item = Get-Item -LiteralPath $Path
+    if ($item.Length -ne $pin.Size) {
+        Remove-Item -LiteralPath $Path -Force
+        throw "runtime archive $Path has size $($item.Length), expected $($pin.Size) (pinned in crates/ocr-app/src/runtime.rs); deleted it"
+    }
+    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $pin.Sha256) {
+        Remove-Item -LiteralPath $Path -Force
+        throw "runtime archive $Path has SHA-256 $actual, expected $($pin.Sha256) (pinned in crates/ocr-app/src/runtime.rs); deleted it"
+    }
+    Write-Host "  verified $(Split-Path -Leaf $Path)"
+}
+
 function Expand-Package {
     param([string]$Archive, [string]$Destination)
     New-Item -ItemType Directory -Force -Path $Destination | Out-Null
@@ -122,6 +157,10 @@ if (-not $SkipLlama) {
     $cpuZip = Join-Path $cache ([IO.Path]::GetFileName($spec.LlamaCpu))
     if (-not (Test-Path $gpuZip)) { Invoke-Download $spec.LlamaGpu $gpuZip }
     if (-not (Test-Path $cpuZip)) { Invoke-Download $spec.LlamaCpu $cpuZip }
+    Assert-PinnedArchive $gpuZip $spec.LlamaGpu
+    if ($spec.LlamaCpu -ne $spec.LlamaGpu) {
+        Assert-PinnedArchive $cpuZip $spec.LlamaCpu
+    }
 
     $gpuDir = Join-Path $targetDir "llama-vulkan"
     $cpuDir = Join-Path $targetDir "llama-cpu"
@@ -146,6 +185,7 @@ if (-not $SkipLlama) {
 if (-not $SkipPdfium) {
     $pdfiumArchive = Join-Path $cache ([IO.Path]::GetFileName($spec.Pdfium))
     if (-not (Test-Path $pdfiumArchive)) { Invoke-Download $spec.Pdfium $pdfiumArchive }
+    Assert-PinnedArchive $pdfiumArchive $spec.Pdfium
     $pdfiumDir = Join-Path $targetDir "pdfium"
     Write-Host "  extracting PDFium"
     Expand-Package $pdfiumArchive $pdfiumDir

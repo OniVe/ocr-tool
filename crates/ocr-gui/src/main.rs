@@ -15,6 +15,7 @@ mod ui;
 pub(crate) use i18n::Lang;
 
 use i18n::plural;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -310,6 +311,16 @@ struct OcrApp {
     paste_requested: bool,
     /// PNGs written by clipboard pastes in this session; removed on `Drop`.
     pasted: Vec<PathBuf>,
+    /// Folder for pasted PNGs: this instance's private session in the real GUI.
+    clipboard_dir: PathBuf,
+    /// Lock held for the process lifetime; `None` in tests and when the
+    /// private session could not be created.
+    clipboard_lock: Option<File>,
+    /// Private session folder, removed by `Drop` when the worker is done.
+    clipboard_session: Option<PathBuf>,
+    /// False when startup could not create a safe private session; pasting is
+    /// refused rather than writing through a symlinked path.
+    clipboard_ready: bool,
     status: String,
     logs: Vec<LogLine>,
     last_report: Option<JobReport>,
@@ -385,11 +396,31 @@ impl OcrApp {
         ui::apply_style(&cc.egui_ctx);
         let mut app = Self::new();
         app.fonts_installed = true;
-        // The real GUI cleans stale clipboard files exactly once, at startup.
-        // Pasting must never clean up: a pasted file can still be in `inputs`
-        // for the whole session. This is not in `new()` so tests never touch
-        // the real temp folder.
-        clipboard::cleanup_old(&clipboard::clipboard_dir(), clipboard::now_ms());
+        // The real GUI cleans stale clipboard sessions exactly once, at
+        // startup, then creates its own private session. Pasting must never
+        // clean up: a pasted file can still be in `inputs` for the whole
+        // session. This is not in `new()` so tests never touch the real cache
+        // folder.
+        let base = clipboard::base_dir();
+        clipboard::cleanup_sessions(&base, clipboard::now_ms());
+        match clipboard::start_session() {
+            Ok(session) => {
+                app.clipboard_dir = session.dir.clone();
+                app.clipboard_session = Some(session.dir);
+                app.clipboard_lock = Some(session.lock);
+                app.clipboard_ready = true;
+            }
+            Err(error) => {
+                // Never write through an unsafe path: disable paste for this
+                // process and keep the GUI usable.
+                app.clipboard_dir = base;
+                app.clipboard_ready = false;
+                app.log(
+                    format!("warning: clipboard paste is disabled: {error:#}"),
+                    true,
+                );
+            }
+        }
         app
     }
 
@@ -470,6 +501,10 @@ impl OcrApp {
             job_progress: 0.0,
             paste_requested: false,
             pasted: Vec::new(),
+            clipboard_dir: clipboard::base_dir(),
+            clipboard_lock: None,
+            clipboard_session: None,
+            clipboard_ready: false,
             status: tr(lang, "Добавьте файлы — начнём с шага 1.").to_string(),
             logs: Vec::new(),
             last_report: None,
@@ -1819,11 +1854,26 @@ impl eframe::App for OcrApp {
     }
 }
 
+/// How long `Drop` waits for the worker. Tests use a short timeout so the
+/// timeout branch does not cost five seconds per run.
+fn drop_wait() -> Duration {
+    if cfg!(test) {
+        Duration::from_millis(50)
+    } else {
+        Duration::from_secs(5)
+    }
+}
+
 impl Drop for OcrApp {
     /// Closing the window must stop the sidecar before the process exits. The
     /// Windows job object would kill it anyway; this also covers a normal exit
     /// where the worker is waiting on a long HTTP request. A running model
     /// download is cancelled and its `.part` file is left for resume.
+    ///
+    /// Pasting cleanup is fail-safe: pasted PNGs and the session folder are
+    /// removed only after the worker actually finished (`Done`/`Disconnected`).
+    /// On a timeout the worker may still be reading the file, so the session is
+    /// left for the next startup cleanup.
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
         self.download_cancel.store(true, Ordering::SeqCst);
@@ -1838,25 +1888,36 @@ impl Drop for OcrApp {
             server.kill();
         }
         self.preload_rx = None;
+        let mut finished = true;
         if let Some(rx) = self.rx.take() {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let deadline = std::time::Instant::now() + drop_wait();
             loop {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 if left.is_zero() {
+                    finished = false;
                     break;
                 }
                 match rx.recv_timeout(left) {
                     Ok(Msg::Done(_)) | Ok(Msg::DownloadDone(_)) | Ok(Msg::RuntimeDone(_)) => break,
                     Ok(_) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        finished = false;
+                        break;
+                    }
                 }
             }
         }
-        // The job has been cancelled/waited for, so no worker is reading the
-        // pasted PNGs anymore. Best-effort removal keeps PII out of the temp
-        // folder after the window closes.
-        clipboard::remove_files(&self.pasted);
+        if finished {
+            // The job has finished/cancelled, so no worker is reading the
+            // pasted PNGs anymore. Best-effort removal keeps PII out of the
+            // cache folder after the window closes.
+            clipboard::remove_files(&self.pasted);
+            self.clipboard_lock = None;
+            if let Some(session) = self.clipboard_session.take() {
+                let _ = std::fs::remove_dir_all(&session);
+            }
+        }
     }
 }
 
@@ -2557,22 +2618,126 @@ mod tests {
 
     #[test]
     fn paste_is_rejected_while_a_job_is_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        for busy in 0..3 {
+            let mut app = OcrApp::new();
+            app.lang = Lang::Ru;
+            match busy {
+                0 => app.running = true,
+                1 => app.downloading = true,
+                _ => app.runtime_downloading = true,
+            }
+            let mut read_called = false;
+
+            app.paste_clipboard_image_with(
+                || {
+                    read_called = true;
+                    Ok(None)
+                },
+                tmp.path(),
+            );
+
+            assert!(
+                app.status.contains("Дождитесь"),
+                "a busy paste must be refused with the wait message: {}",
+                app.status
+            );
+            assert!(!read_called, "a busy paste must not read the clipboard");
+            assert!(app.pasted.is_empty(), "a refused paste must not own a file");
+            assert!(
+                app.inputs.is_empty(),
+                "a refused paste must not add anything to the list"
+            );
+        }
+    }
+
+    #[test]
+    fn paste_without_an_image_reports_it_without_touching_the_list() {
+        let tmp = tempfile::tempdir().unwrap();
         let mut app = OcrApp::new();
         app.lang = Lang::Ru;
-        app.running = true;
 
-        app.paste_clipboard_image();
+        app.paste_clipboard_image_with(|| Ok(None), tmp.path());
 
-        assert!(
-            app.status.contains("Дождитесь"),
-            "a busy paste must be refused with the wait message: {}",
-            app.status
+        assert!(app.status.contains("В буфере нет изображения"));
+        assert!(app.inputs.is_empty());
+        assert!(app.pasted.is_empty());
+    }
+
+    #[test]
+    fn paste_read_error_is_reported_and_logged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = OcrApp::new();
+        app.lang = Lang::Ru;
+
+        app.paste_clipboard_image_with(
+            || Err(anyhow::anyhow!("clipboard backend failed")),
+            tmp.path(),
         );
-        assert!(app.pasted.is_empty(), "a refused paste must not own a file");
+
+        assert!(app.status.contains("Не удалось прочитать буфер обмена"));
         assert!(
-            app.inputs.is_empty(),
-            "a refused paste must not add anything to the list"
+            app.logs
+                .iter()
+                .any(|line| line.error && line.text.contains("cannot read the clipboard")),
+            "the raw error must be in the log: {:?}",
+            app.logs.iter().map(|line| &line.text).collect::<Vec<_>>()
         );
+        assert!(app.inputs.is_empty());
+        assert!(app.pasted.is_empty());
+    }
+
+    #[test]
+    fn paste_save_error_keeps_the_list_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = OcrApp::new();
+        app.lang = Lang::Ru;
+
+        app.paste_clipboard_image_with(
+            || {
+                Ok(Some(clipboard::ClipboardImage {
+                    width: 2,
+                    height: 2,
+                    rgba: vec![0; 3],
+                }))
+            },
+            tmp.path(),
+        );
+
+        assert!(app
+            .status
+            .contains("Не удалось сохранить изображение из буфера"));
+        assert!(app.inputs.is_empty());
+        assert!(app.pasted.is_empty());
+        assert_eq!(
+            std::fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "an invalid buffer must not leave a file behind"
+        );
+    }
+
+    #[test]
+    fn paste_success_adds_the_png_to_inputs_and_pasted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = OcrApp::new();
+        app.lang = Lang::Ru;
+
+        app.paste_clipboard_image_with(
+            || {
+                Ok(Some(clipboard::ClipboardImage {
+                    width: 2,
+                    height: 2,
+                    rgba: vec![0x10, 0x20, 0x30, 0xFF].repeat(4),
+                }))
+            },
+            tmp.path(),
+        );
+
+        assert_eq!(app.pasted.len(), 1);
+        let path = &app.pasted[0];
+        assert!(path.exists(), "the pasted PNG must exist");
+        assert!(app.inputs.contains(path));
+        assert!(app.status.contains("Изображение из буфера добавлено"));
     }
 
     #[test]
@@ -2596,6 +2761,29 @@ mod tests {
             other.exists(),
             "closing the window must not touch ordinary inputs"
         );
+    }
+
+    #[test]
+    fn drop_keeps_pasted_files_when_the_worker_is_still_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pasted = tmp.path().join("clipboard-1.png");
+        let session = tmp.path().join("session-1-1");
+        std::fs::write(&pasted, b"x").unwrap();
+        std::fs::create_dir(&session).unwrap();
+
+        let mut app = OcrApp::new();
+        app.pasted.push(pasted.clone());
+        app.clipboard_session = Some(session.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.rx = Some(rx);
+        drop(app);
+
+        assert!(
+            pasted.exists(),
+            "a timed-out worker may still be reading the pasted file"
+        );
+        assert!(session.exists(), "the session folder must be kept");
+        drop(tx);
     }
 
     #[test]
