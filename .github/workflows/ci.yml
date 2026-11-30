@@ -49,3 +49,14 @@ jobs:
 
       - name: Build
         run: cargo build --release
+
+  release-workflow-check:
+    name: release-workflow-check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Check release workflow
+        run: bun scripts/check-release-workflow.ts

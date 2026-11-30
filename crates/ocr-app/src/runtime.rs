@@ -1045,6 +1045,40 @@ mod tests {
     }
 
     #[test]
+    fn fetch_scripts_contain_every_pinned_asset() {
+        let ps1 = include_str!("../../../scripts/fetch-runtime.ps1");
+        let sh = include_str!("../../../scripts/fetch-runtime.sh");
+
+        for tag in ["windows-x64", "linux-x64", "macos-arm64", "macos-x64"] {
+            for asset in runtime_assets_for(tag).unwrap() {
+                let size = asset.size.to_string();
+                assert!(
+                    ps1.contains(asset.sha256),
+                    "fetch-runtime.ps1 is missing the SHA-256 pin for {tag}: {}",
+                    asset.url
+                );
+                assert!(
+                    ps1.contains(&size),
+                    "fetch-runtime.ps1 is missing the size pin for {tag}: {}",
+                    asset.url
+                );
+                if tag != "windows-x64" {
+                    assert!(
+                        sh.contains(asset.sha256),
+                        "fetch-runtime.sh is missing the SHA-256 pin for {tag}: {}",
+                        asset.url
+                    );
+                    assert!(
+                        sh.contains(&size),
+                        "fetch-runtime.sh is missing the size pin for {tag}: {}",
+                        asset.url
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn current_platform_has_an_asset_table_or_a_clear_error() {
         match runtime_assets() {
             Ok(assets) => {

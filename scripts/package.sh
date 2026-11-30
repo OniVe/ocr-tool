@@ -19,8 +19,9 @@ fi
 # table may contain a `version = "..."` line above it. POSIX awk keeps this
 # compatible with macOS bash 3.2.
 VERSION="$(awk '
-  /^\[workspace\.package\][[:space:]]*$/ { inside = 1; next }
-  /^\[/ { inside = 0 }
+  { sub(/\r$/, "") }
+  /^[[:space:]]*\[workspace\.package\][[:space:]]*$/ { inside = 1; next }
+  /^[[:space:]]*\[/ { inside = 0 }
   inside && /^[[:space:]]*version[[:space:]]*=/ {
     line = $0
     sub(/^[[:space:]]*version[[:space:]]*=[[:space:]]*"/, "", line)

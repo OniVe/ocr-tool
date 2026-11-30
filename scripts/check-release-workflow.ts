@@ -33,6 +33,9 @@ type Workflow = {
 const root = join(import.meta.dir, "..");
 const workflowPath = join(root, ".github/workflows/release.yml");
 const workflow = Bun.YAML.parse(readFileSync(workflowPath, "utf8")) as Workflow;
+const ciWorkflow = Bun.YAML.parse(
+  readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"),
+) as Workflow;
 
 function fail(message: string): never {
   console.error(`FAIL: ${message}`);
@@ -59,6 +62,27 @@ if (workflow.concurrency?.group !== "release-${{ github.ref }}") {
 }
 if (workflow.concurrency?.["cancel-in-progress"] !== false) {
   fail("release concurrency must not cancel an in-progress run");
+}
+
+const ciJob = ciWorkflow.jobs?.["release-workflow-check"] as
+  | Record<string, any>
+  | undefined;
+if (!ciJob) fail("ci.yml must define the release-workflow-check job");
+if (ciJob["runs-on"] !== "windows-latest") {
+  fail("release-workflow-check must run on windows-latest");
+}
+const ciSteps = (ciJob.steps ?? []) as Array<Record<string, any>>;
+if (!ciSteps.some((step) => step.uses === "oven-sh/setup-bun@v2")) {
+  fail("release-workflow-check must set up Bun");
+}
+if (
+  !ciSteps.some(
+    (step) =>
+      typeof step.run === "string" &&
+      step.run.includes("bun scripts/check-release-workflow.ts"),
+  )
+) {
+  fail("release-workflow-check must run bun scripts/check-release-workflow.ts");
 }
 
 const buildSteps = workflow.jobs?.build?.steps ?? [];
@@ -99,7 +123,10 @@ const composeScript = composeStep.run;
 if (!composeScript.includes("awk -v v=\"$version\"")) {
   fail("release body gate must use a literal awk prefix check");
 }
-if (!composeScript.includes('index($0, "## [" v "]") == 1')) {
+if (!composeScript.includes("in_fence") || !composeScript.includes("in_comment")) {
+  fail("release body gate must ignore fenced code and HTML comments");
+}
+if (!composeScript.includes('index(line, "## [" v "]") == 1')) {
   fail("release body gate must match the heading at the start of the line");
 }
 if (composeScript.includes("grep -q")) {
@@ -118,7 +145,11 @@ function releaseBodyGate(body: string): number {
   return runShell(work, composeScript, { GITHUB_REF_NAME: "v0.2.0" }).status ?? 1;
 }
 
-for (const body of ["## [0.2.0]\n", "## [0.2.0](https://example.test)\n"]) {
+for (const body of [
+  "## [0.2.0]\n",
+  "## [0.2.0](https://example.test)\n",
+  "   ## [0.2.0]\n",
+]) {
   if (releaseBodyGate(body) !== 0) {
     fail(`release gate rejected a valid H2 heading: ${JSON.stringify(body)}`);
   }
@@ -128,6 +159,9 @@ for (const body of [
   "text ## [0.2.0]\n",
   "## [0.2.0-rc1]\n",
   "## [0x2y0]\n",
+  "```\n## [0.2.0]\n```\n",
+  "<!--\n## [0.2.0]\n-->\n",
+  "    ## [0.2.0]\n",
 ]) {
   if (releaseBodyGate(body) === 0) {
     fail(`release gate accepted a non-H2 heading: ${JSON.stringify(body)}`);
@@ -170,6 +204,30 @@ const fakeCargo = [
 if (guardStatus(fakeCargo) !== 0) {
   fail("tag guard reads a dependency version instead of [workspace.package]");
 }
+const fakeCargoTolerant = [
+  "  [dependencies.foo]",
+  '    version = "0.3.0"',
+  "",
+  "  [workspace.package]",
+  '    version = "0.2.0"',
+  "",
+].join("\r\n");
+if (guardStatus(fakeCargoTolerant) !== 0) {
+  fail("tag guard rejects leading spaces or CRLF in [workspace.package]");
+}
+if (guardStatus(realCargo, "v0.3.0") === 0) {
+  fail("tag guard accepted v0.3.0 against Cargo 0.2.0");
+}
+if (guardStatus(fakeCargoTolerant, "v0.3.0") === 0) {
+  fail("tag guard accepted a mismatched fake Cargo version");
+}
+const mismatchedCargo = fakeCargoTolerant.replace(
+  'version = "0.2.0"',
+  'version = "0.4.0"',
+);
+if (guardStatus(mismatchedCargo) === 0) {
+  fail("tag guard accepted v0.2.0 against a fake Cargo 0.4.0");
+}
 
 const packageShPath = join(root, "scripts/package.sh");
 const packageSh = readFileSync(packageShPath, "utf8");
@@ -209,6 +267,9 @@ if (packageShVersion(realCargo) !== "0.2.0") {
 if (packageShVersion(fakeCargo) !== "0.2.0") {
   fail("package.sh reads a dependency version instead of [workspace.package]");
 }
+if (packageShVersion(fakeCargoTolerant) !== "0.2.0") {
+  fail("package.sh rejects leading spaces or CRLF in [workspace.package]");
+}
 const packageSyntax = spawnSync("bash", ["-n", packageShPath], {
   encoding: "utf8",
 });
@@ -235,17 +296,17 @@ copyRepoFile(packageWork, "scripts/package.ps1");
 writeFileSync(
   join(packageWork, "Cargo.toml"),
   [
-    "[package]",
-    'name = "fake"',
-    'version = "0.1.0"',
+    "  [package]",
+    '  name = "fake"',
+    '  version = "0.1.0"',
     "",
-    "[dependencies.foo]",
-    'version = "0.3.0"',
+    "  [dependencies.foo]",
+    '    version = "0.3.0"',
     "",
-    "[workspace.package]",
-    'version = "0.2.0"',
+    "  [workspace.package]",
+    '    version = "0.2.0"',
     "",
-  ].join("\n"),
+  ].join("\r\n"),
 );
 for (const relative of [
   "README.md",

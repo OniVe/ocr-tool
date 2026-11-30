@@ -2149,7 +2149,26 @@ fn documents_window(app: &mut OcrApp, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         drop_zone(app, ui);
         ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
+        // PASTE lives on its own row directly under the drop zone. The
+        // documents toolbar below keeps ADD FILES / ADD FOLDER / CLEAR on one
+        // line even at the 1000 px minimum window width.
+        ui.horizontal(|ui| {
+            let can_edit = !app.running;
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if pixel_button(
+                ui,
+                tr(app.lang, "ВСТАВИТЬ"),
+                ButtonKind::Secondary,
+                can_edit,
+            )
+            .on_hover_text("Ctrl+V")
+            .clicked()
+            {
+                app.paste_clipboard_image();
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
             let can_edit = !app.running;
             ui.spacing_mut().item_spacing.x = 6.0;
             if pixel_button(
@@ -2172,17 +2191,6 @@ fn documents_window(app: &mut OcrApp, ui: &mut egui::Ui) {
             .clicked()
             {
                 app.pick_folder();
-            }
-            if pixel_button(
-                ui,
-                tr(app.lang, "ВСТАВИТЬ"),
-                ButtonKind::Secondary,
-                can_edit,
-            )
-            .on_hover_text("Ctrl+V")
-            .clicked()
-            {
-                app.paste_clipboard_image();
             }
             if !app.inputs.is_empty()
                 && pixel_button(

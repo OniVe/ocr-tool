@@ -8,10 +8,11 @@
 //! under the per-user cache directory (`base_dir`), so one instance can never
 //! delete another one's pasted file. A `.lock` in the session folder is held
 //! for the process lifetime; [`cleanup_sessions`] only removes sessions older
-//! than 24 hours whose lock can be acquired. A pasted file stays in the session
-//! list until the window closes, and [`crate::OcrApp`]'s `Drop` removes it
-//! through [`remove_files`] only when the worker has actually finished. On Unix
-//! the directories are `0700` and the files are `0600`.
+//! than 24 hours whose lock can be acquired, and [`cleanup_legacy_files`]
+//! removes stale root-level PNGs from the pre-session layout. A pasted file
+//! stays in the session list until the window closes, and [`crate::OcrApp`]'s
+//! `Drop` removes it through [`remove_files`] only when the worker has actually
+//! finished. On Unix the directories are `0700` and the files are `0600`.
 //!
 //! Only [`read_clipboard_image`] touches the OS clipboard; it is called from
 //! runtime code and never from tests (headless CI has no clipboard).
@@ -81,6 +82,7 @@ pub(crate) fn start_session_in(base: PathBuf) -> Result<Session> {
     ensure_private_dir(&base)?;
 
     let stamp = now_ms();
+    cleanup_legacy_files(&base, stamp);
     cleanup_sessions(&base, stamp);
 
     let pid = std::process::id();
@@ -333,11 +335,51 @@ pub(crate) fn remove_files(paths: &[PathBuf]) -> usize {
     removed
 }
 
+/// Best-effort removal of root-level `clipboard-<unix_ms>[-<n>].png` files
+/// older than 24 hours from the pre-session layout. Only regular files are
+/// touched; symlinks, directories and session folders are skipped. Called once
+/// at startup, after the clipboard root passed the symlink checks.
+pub(crate) fn cleanup_legacy_files(base: &Path, now_ms: u64) -> usize {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(timestamp) = legacy_timestamp_of(name) else {
+            continue;
+        };
+        if now_ms.saturating_sub(timestamp) <= MAX_AGE_MS {
+            continue;
+        }
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Timestamp encoded in a legacy file name (`clipboard-<unix_ms>[-<n>].png`).
+fn legacy_timestamp_of(name: &str) -> Option<u64> {
+    let stem = name.strip_prefix(PREFIX)?.strip_suffix(".png")?;
+    stem.split('-').next()?.parse().ok()
+}
+
 /// Best-effort removal of `session-<pid>-<unix_ms>` folders older than 24
 /// hours whose `.lock` is not held by a live process. A locked session is left
 /// alone even when its timestamp is old: only the startup cleaner of another
 /// instance can see it, and that instance may still be running. Root-level
-/// `clipboard-*.png` files from the pre-session layout are deliberately kept.
+/// `clipboard-*.png` files from the pre-session layout are handled by
+/// [`cleanup_legacy_files`].
 pub(crate) fn cleanup_sessions(base: &Path, now_ms: u64) -> usize {
     let Ok(entries) = std::fs::read_dir(base) else {
         return 0;
@@ -607,9 +649,50 @@ mod tests {
         assert!(fresh.exists(), "a fresh session is kept");
         assert!(
             legacy.exists(),
-            "pre-session clipboard files are deliberately kept"
+            "cleanup_sessions itself must not touch legacy clipboard files"
         );
         drop(lock);
+    }
+
+    #[test]
+    fn cleanup_legacy_files_removes_only_old_regular_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let now = 1_700_000_000_000u64;
+        let old = now - 25 * 60 * 60 * 1000;
+        let old_path = base.join(format!("clipboard-{old}.png"));
+        let old_suffix = base.join(format!("clipboard-{old}-1.png"));
+        let fresh = base.join(format!("clipboard-{}.png", now - 60 * 60 * 1000));
+        let foreign = base.join("notes.png");
+        let foreign_clipboard = base.join("clipboard-notes.png");
+        let session = base.join(format!("session-1-{now}"));
+        for path in [&old_path, &old_suffix, &fresh, &foreign, &foreign_clipboard] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        std::fs::create_dir(&session).unwrap();
+
+        #[cfg(unix)]
+        let symlink_path = {
+            use std::os::unix::fs::symlink;
+            let path = base.join(format!("clipboard-{old}-2.png"));
+            symlink(&fresh, &path).unwrap();
+            path
+        };
+
+        assert_eq!(cleanup_legacy_files(base, now), 2);
+        assert!(!old_path.exists() && !old_suffix.exists());
+        assert!(fresh.exists(), "a fresh legacy file is kept");
+        assert!(foreign.exists(), "a foreign file is kept");
+        assert!(
+            foreign_clipboard.exists(),
+            "a clipboard-prefixed file without a timestamp is kept"
+        );
+        assert!(session.exists(), "session folders are not legacy files");
+        #[cfg(unix)]
+        assert!(
+            symlink_path.exists(),
+            "a legacy symlink must never be followed or removed"
+        );
     }
 
     #[test]
