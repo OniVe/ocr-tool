@@ -2607,16 +2607,42 @@ mod tests {
     #[test]
     fn parallel_chunks_overlap_and_return_pages_in_document_order() {
         use std::sync::atomic::AtomicUsize;
+        use std::sync::{Condvar, Mutex};
+
         let concurrency = AtomicUsize::new(0);
         let peak = AtomicUsize::new(0);
-        let recognize = |jpeg: &[u8]| {
-            let active = concurrency.fetch_add(1, Ordering::SeqCst) + 1;
-            peak.fetch_max(active, Ordering::SeqCst);
-            // The first page is deliberately slower, so completion order is
-            // 2, 1 and then the tail page 3.
-            std::thread::sleep(Duration::from_millis(if jpeg[0] == 1 { 120 } else { 20 }));
-            concurrency.fetch_sub(1, Ordering::SeqCst);
-            Ok(format!("<p>page {}</p>", jpeg[0]))
+        // Pages 1 and 2 must both be inside `recognize` before either returns.
+        let both_started = Arc::new(std::sync::Barrier::new(2));
+        // Page 2's Done event (delivered on the collector thread) releases
+        // page 1, so completion order is 2, 1 without sleeping.
+        let page_two_done = Arc::new((Mutex::new(false), Condvar::new()));
+
+        let concurrency = &concurrency;
+        let peak = &peak;
+        let recognize = {
+            let both_started = Arc::clone(&both_started);
+            let page_two_done = Arc::clone(&page_two_done);
+            move |jpeg: &[u8]| {
+                let active = concurrency.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(active, Ordering::SeqCst);
+                match jpeg[0] {
+                    1 => {
+                        both_started.wait();
+                        let (done, wake) = &*page_two_done;
+                        let done = done.lock().unwrap();
+                        // Wait until page 2 has been reported as finished.
+                        let _done = wake.wait_while(done, |done| !*done).unwrap();
+                    }
+                    2 => {
+                        // Page 1 is now inside `recognize`; return at once and
+                        // let its Done event wake page 1.
+                        both_started.wait();
+                    }
+                    _ => {}
+                }
+                concurrency.fetch_sub(1, Ordering::SeqCst);
+                Ok(format!("<p>page {}</p>", jpeg[0]))
+            }
         };
         let mut started = Vec::new();
         let mut finished = Vec::new();
@@ -2627,7 +2653,14 @@ mod tests {
             &recognize,
             &mut |event| match event {
                 PageEvent::Started(input) => started.push(input.page_number),
-                PageEvent::Done(attempt) => finished.push(attempt.input.page_number),
+                PageEvent::Done(attempt) => {
+                    if attempt.input.page_number == 2 {
+                        let (done, wake) = &*page_two_done;
+                        *done.lock().unwrap() = true;
+                        wake.notify_all();
+                    }
+                    finished.push(attempt.input.page_number);
+                }
             },
         );
 

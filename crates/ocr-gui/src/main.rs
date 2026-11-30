@@ -309,6 +309,10 @@ struct OcrApp {
     job_progress: f32,
     /// A paste release was seen in `raw_input_hook`; consumed by `update`.
     paste_requested: bool,
+    /// A plain V press reached egui and has not been released yet. Used to tell
+    /// a normal V keypress from the release of a Ctrl+V press that egui-winit
+    /// swallowed.
+    v_key_down: bool,
     /// PNGs written by clipboard pastes in this session; removed on `Drop`.
     pasted: Vec<PathBuf>,
     /// Folder for pasted PNGs: this instance's private session in the real GUI.
@@ -500,6 +504,7 @@ impl OcrApp {
             progress: 0.0,
             job_progress: 0.0,
             paste_requested: false,
+            v_key_down: false,
             pasted: Vec::new(),
             clipboard_dir: clipboard::base_dir(),
             clipboard_lock: None,
@@ -1790,12 +1795,15 @@ impl OcrApp {
 
 impl eframe::App for OcrApp {
     /// Runs before `egui_ctx.run`, with the previous frame's focus state in
-    /// `ctx`. Ctrl+V with an image in the clipboard is swallowed by
-    /// `egui-winit` (see [`paste_command_released`]), so the release is turned
-    /// into a flag and handled at the start of the next `update`. No clipboard
-    /// access and no status changes happen here.
+    /// `ctx`. `egui-winit` swallows the Ctrl+V press when the clipboard holds an
+    /// image, but the V release still arrives; the release detector below turns
+    /// it into a flag handled at the start of the next `update`. The modifier
+    /// release order does not matter: X11 may deliver the Ctrl release before
+    /// the V release, so the detector must not require `modifiers.command` on
+    /// the V release. No clipboard access and no status changes happen here.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if !ctx.wants_keyboard_input() && paste_command_released(&raw_input.events) {
+        let paste = paste_release_detected(&raw_input.events, &mut self.v_key_down);
+        if paste && !ctx.wants_keyboard_input() {
             self.paste_requested = true;
         }
     }
@@ -1945,29 +1953,50 @@ fn file_name_of(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-/// Detect the key *release* of a paste command.
+/// Detect a paste key release in `events` and track plain V presses.
 ///
-/// `egui-winit` 0.31 handles the press itself: for Ctrl+V it reads only text
-/// from the clipboard, and when the clipboard holds an image it pushes no
-/// event and returns, so the press never reaches egui. The release is still
-/// forwarded as a regular `Event::Key { pressed: false }`, which is what this
-/// detector uses. `Key::Paste` covers platforms that deliver a dedicated
-/// paste key, and Shift+Insert is the Windows paste shortcut that
+/// `egui-winit` 0.31 handles the Ctrl+V press itself: when the clipboard holds
+/// an image it pushes no event for the press, but the V release is still
+/// forwarded. A plain V keypress sends both press and release, so the helper
+/// remembers `v_key_down`; without that state, every plain V release (for
+/// example while typing outside a text field) would look like a paste.
+///
+/// The V release triggers paste even when `modifiers` is empty: on X11
+/// `xdotool key --clearmodifiers ctrl+v` releases Ctrl before V, so the V
+/// release carries no command modifier. `Key::Paste` covers platforms with a
+/// dedicated paste key, and Shift+Insert is the Windows paste shortcut that
 /// `egui-winit` also treats as paste (`is_paste_command`).
-fn paste_command_released(events: &[egui::Event]) -> bool {
-    events.iter().any(|event| match event {
-        egui::Event::Key {
+fn paste_release_detected(events: &[egui::Event], v_key_down: &mut bool) -> bool {
+    let mut paste = false;
+    for event in events {
+        let egui::Event::Key {
             key,
-            pressed: false,
+            pressed,
             modifiers,
             ..
-        } => {
-            (*key == egui::Key::V && modifiers.command)
-                || *key == egui::Key::Paste
-                || (cfg!(target_os = "windows") && *key == egui::Key::Insert && modifiers.shift)
+        } = event
+        else {
+            continue;
+        };
+        match (*key, *pressed) {
+            (egui::Key::V, true) => *v_key_down = true,
+            (egui::Key::V, false) => {
+                // No matching press means the press was swallowed by
+                // egui-winit because it was an image paste (Ctrl+V), not a
+                // plain V keypress.
+                if !*v_key_down {
+                    paste = true;
+                }
+                *v_key_down = false;
+            }
+            (egui::Key::Paste, false) => paste = true,
+            (egui::Key::Insert, false) if cfg!(target_os = "windows") && modifiers.shift => {
+                paste = true;
+            }
+            _ => {}
         }
-        _ => false,
-    })
+    }
+    paste
 }
 
 /// English/Chinese substitution for a Russian interface string.
@@ -3242,54 +3271,104 @@ mod tests {
     }
 
     #[test]
-    fn paste_command_is_detected_on_release() {
-        assert!(paste_command_released(&[key_event(
-            egui::Key::V,
-            false,
-            egui::Modifiers::COMMAND
-        )]));
-        assert!(
-            !paste_command_released(&[key_event(egui::Key::V, false, egui::Modifiers::NONE)]),
-            "a plain V release must not paste"
-        );
-        assert!(
-            !paste_command_released(&[key_event(egui::Key::V, true, egui::Modifiers::COMMAND)]),
-            "the press never reaches egui with an image clipboard"
-        );
-        assert!(paste_command_released(&[key_event(
-            egui::Key::Paste,
-            false,
-            egui::Modifiers::NONE
-        )]));
-        assert!(!paste_command_released(&[key_event(
-            egui::Key::Paste,
-            true,
-            egui::Modifiers::NONE
-        )]));
-        assert!(!paste_command_released(&[]));
+    fn paste_release_is_detected_when_the_press_was_swallowed() {
+        let mut v_down = false;
+
+        for modifiers in [egui::Modifiers::COMMAND, egui::Modifiers::NONE] {
+            assert!(
+                paste_release_detected(&[key_event(egui::Key::V, false, modifiers)], &mut v_down),
+                "a V release without a forwarded press is an image paste, modifiers={modifiers:?}"
+            );
+            assert!(!v_down);
+        }
+
+        assert!(paste_release_detected(
+            &[key_event(egui::Key::Paste, false, egui::Modifiers::NONE)],
+            &mut v_down
+        ));
+        assert!(!paste_release_detected(
+            &[key_event(egui::Key::Paste, true, egui::Modifiers::NONE)],
+            &mut v_down
+        ));
         if cfg!(target_os = "windows") {
-            assert!(paste_command_released(&[key_event(
-                egui::Key::Insert,
-                false,
-                egui::Modifiers::SHIFT
-            )]));
+            assert!(paste_release_detected(
+                &[key_event(egui::Key::Insert, false, egui::Modifiers::SHIFT)],
+                &mut v_down
+            ));
+            assert!(!paste_release_detected(
+                &[key_event(egui::Key::Insert, false, egui::Modifiers::NONE)],
+                &mut v_down
+            ));
         }
     }
 
     #[test]
+    fn a_forwarded_v_press_suppresses_the_release_paste() {
+        let mut v_down = false;
+        assert!(!paste_release_detected(
+            &[
+                key_event(egui::Key::V, true, egui::Modifiers::COMMAND),
+                key_event(egui::Key::V, false, egui::Modifiers::NONE),
+            ],
+            &mut v_down
+        ));
+        assert!(!v_down);
+
+        assert!(!paste_release_detected(
+            &[key_event(egui::Key::V, true, egui::Modifiers::NONE)],
+            &mut v_down
+        ));
+        assert!(v_down);
+        assert!(!paste_release_detected(
+            &[key_event(egui::Key::V, false, egui::Modifiers::NONE)],
+            &mut v_down
+        ));
+        assert!(!v_down);
+    }
+
+    #[test]
     fn raw_input_hook_requests_paste_only_outside_text_fields() {
-        let release_v = || egui::RawInput {
-            events: vec![key_event(egui::Key::V, false, egui::Modifiers::COMMAND)],
-            ..Default::default()
-        };
         let ctx = egui::Context::default();
 
         let mut app = OcrApp::new();
-        let mut raw = release_v();
+        let mut raw = egui::RawInput {
+            events: vec![key_event(egui::Key::V, false, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
         <OcrApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw);
         assert!(
             app.paste_requested,
-            "without keyboard focus the image paste is ours"
+            "a swallowed Ctrl+V release must paste without keyboard focus"
+        );
+
+        let mut app = OcrApp::new();
+        let mut raw = egui::RawInput {
+            events: vec![
+                key_event(egui::Key::V, true, egui::Modifiers::COMMAND),
+                key_event(egui::Key::V, false, egui::Modifiers::COMMAND),
+            ],
+            ..Default::default()
+        };
+        <OcrApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw);
+        assert!(
+            !app.paste_requested,
+            "a forwarded V press/release is a normal keypress, not a paste"
+        );
+
+        let mut app = OcrApp::new();
+        let mut press = egui::RawInput {
+            events: vec![key_event(egui::Key::V, true, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
+        <OcrApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut press);
+        let mut release = egui::RawInput {
+            events: vec![key_event(egui::Key::V, false, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
+        <OcrApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut release);
+        assert!(
+            !app.paste_requested,
+            "a V press in an earlier hook call still marks the release as a plain keypress"
         );
 
         let mut text = String::new();
@@ -3305,7 +3384,10 @@ mod tests {
         );
 
         let mut app = OcrApp::new();
-        let mut raw = release_v();
+        let mut raw = egui::RawInput {
+            events: vec![key_event(egui::Key::V, false, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
         <OcrApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw);
         assert!(
             !app.paste_requested,
