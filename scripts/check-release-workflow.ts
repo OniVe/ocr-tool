@@ -6,19 +6,24 @@
 // 2. Run the release step against a fake `gh` on PATH for both branches:
 //    `gh release view` failing must call `gh release create`; an existing
 //    release must call `gh release upload --clobber` and `gh release edit`.
+// 3. Check the release gate (exact H2 heading), the [workspace.package]
+//    version parser in the workflow/package scripts, and the Windows checksum
+//    instructions in the release body.
 //
 // Usage: bun scripts/check-release-workflow.ts
 
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 type Workflow = {
   concurrency?: { group?: string; "cancel-in-progress"?: boolean };
@@ -32,6 +37,21 @@ const workflow = Bun.YAML.parse(readFileSync(workflowPath, "utf8")) as Workflow;
 function fail(message: string): never {
   console.error(`FAIL: ${message}`);
   process.exit(1);
+}
+
+function runShell(
+  work: string,
+  script: string,
+  env: Record<string, string> = {},
+) {
+  writeFileSync(join(work, "step.sh"), script);
+  const result = spawnSync("bash", ["step.sh"], {
+    cwd: work,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+  if (result.error) fail(`cannot run bash: ${result.error.message}`);
+  return result;
 }
 
 if (workflow.concurrency?.group !== "release-${{ github.ref }}") {
@@ -65,6 +85,242 @@ for (const fragment of [
 ]) {
   if (!releaseScript.includes(fragment)) {
     fail(`release step is missing: ${fragment}`);
+  }
+}
+
+// --- R1: release body gate must match an exact H2 heading -----------------
+const composeStep = (workflow.jobs?.release?.steps ?? []).find(
+  (step) => step.name === "Compose release notes",
+);
+if (!composeStep || typeof composeStep.run !== "string") {
+  fail("Compose release notes step is missing");
+}
+const composeScript = composeStep.run;
+if (!composeScript.includes("grep -qE")) {
+  fail("release body gate must use anchored grep -qE");
+}
+if (composeScript.includes("grep -qF")) {
+  fail("release body gate must not use substring grep -qF");
+}
+
+function releaseBodyGate(body: string): number {
+  const work = mkdtempSync(join(tmpdir(), "ocr-release-gate-"));
+  mkdirSync(join(work, ".github"), { recursive: true });
+  mkdirSync(join(work, "dist"), { recursive: true });
+  writeFileSync(join(work, ".github", "release-body.md"), body);
+  writeFileSync(
+    join(work, "dist", "SHA256SUMS"),
+    "abc123  ocr-tool-0.2.0-windows-x64.zip\n",
+  );
+  return runShell(work, composeScript, { GITHUB_REF_NAME: "v0.2.0" }).status ?? 1;
+}
+
+for (const body of ["## [0.2.0]\n", "## [0.2.0](https://example.test)\n"]) {
+  if (releaseBodyGate(body) !== 0) {
+    fail(`release gate rejected a valid H2 heading: ${JSON.stringify(body)}`);
+  }
+}
+for (const body of [
+  "### [0.2.0]\n",
+  "text ## [0.2.0]\n",
+  "## [0.2.0-rc1]\n",
+]) {
+  if (releaseBodyGate(body) === 0) {
+    fail(`release gate accepted a non-H2 heading: ${JSON.stringify(body)}`);
+  }
+}
+
+// --- R2: workspace version must come from [workspace.package] -------------
+const guardStep = buildSteps.find(
+  (step) => step.name === "Verify tag matches the workspace version",
+);
+if (!guardStep || typeof guardStep.run !== "string") {
+  fail("Verify tag matches the workspace version step is missing");
+}
+const guardScript = guardStep.run;
+if (guardScript.includes("sed -n 's/^version")) {
+  fail("tag guard must not read the first version line with sed");
+}
+if (!guardScript.includes("awk") || !guardScript.includes("[workspace")) {
+  fail("tag guard must read the [workspace.package] section with awk");
+}
+
+function guardStatus(cargoToml: string, tag = "v0.2.0"): number {
+  const work = mkdtempSync(join(tmpdir(), "ocr-version-guard-"));
+  writeFileSync(join(work, "Cargo.toml"), cargoToml);
+  return runShell(work, guardScript, { GITHUB_REF_NAME: tag }).status ?? 1;
+}
+
+const realCargo = readFileSync(join(root, "Cargo.toml"), "utf8");
+if (guardStatus(realCargo) !== 0) {
+  fail("tag guard rejects the real Cargo.toml");
+}
+const fakeCargo = [
+  "[dependencies.foo]",
+  'version = "0.3.0"',
+  "",
+  "[workspace.package]",
+  'version = "0.2.0"',
+  "",
+].join("\n");
+if (guardStatus(fakeCargo) !== 0) {
+  fail("tag guard reads a dependency version instead of [workspace.package]");
+}
+
+const packageShPath = join(root, "scripts/package.sh");
+const packageSh = readFileSync(packageShPath, "utf8");
+if (packageSh.includes("grep -m1 '^version = \"")) {
+  fail("package.sh must not read the first version line with grep");
+}
+if (!packageSh.includes("workspace\\.package")) {
+  fail("package.sh must read the [workspace.package] section");
+}
+const versionAssignment = packageSh.match(/VERSION="\$\(awk[\s\S]*?\)"/)?.[0];
+if (!versionAssignment) {
+  fail("package.sh version parser is missing");
+}
+
+function packageShVersion(cargoToml: string): string {
+  const work = mkdtempSync(join(tmpdir(), "ocr-package-sh-"));
+  writeFileSync(join(work, "Cargo.toml"), cargoToml);
+  const result = spawnSync(
+    "bash",
+    ["-c", `${versionAssignment}\nprintf '%s' "$VERSION"`],
+    {
+      cwd: work,
+      encoding: "utf8",
+      env: { ...process.env, ROOT: work },
+    },
+  );
+  if (result.error) fail(`cannot run bash for package.sh: ${result.error.message}`);
+  if ((result.status ?? 1) !== 0) {
+    fail(`package.sh version parser failed: ${result.stderr}`);
+  }
+  return (result.stdout ?? "").trim();
+}
+
+if (packageShVersion(realCargo) !== "0.2.0") {
+  fail("package.sh reads the wrong workspace version");
+}
+if (packageShVersion(fakeCargo) !== "0.2.0") {
+  fail("package.sh reads a dependency version instead of [workspace.package]");
+}
+const packageSyntax = spawnSync("bash", ["-n", packageShPath], {
+  encoding: "utf8",
+});
+if ((packageSyntax.status ?? 1) !== 0) {
+  fail(`bash -n scripts/package.sh failed: ${packageSyntax.stderr}`);
+}
+
+const packagePs = readFileSync(join(root, "scripts/package.ps1"), "utf8");
+if (packagePs.includes("Select-String -Path")) {
+  fail("package.ps1 must not select the first version line");
+}
+if (!packagePs.includes("workspace\\.package")) {
+  fail("package.ps1 must read the [workspace.package] section");
+}
+
+function copyRepoFile(work: string, relative: string) {
+  const destination = join(work, relative);
+  mkdirSync(dirname(destination), { recursive: true });
+  copyFileSync(join(root, relative), destination);
+}
+
+const packageWork = mkdtempSync(join(tmpdir(), "ocr-package-ps-"));
+copyRepoFile(packageWork, "scripts/package.ps1");
+writeFileSync(
+  join(packageWork, "Cargo.toml"),
+  [
+    "[package]",
+    'name = "fake"',
+    'version = "0.1.0"',
+    "",
+    "[dependencies.foo]",
+    'version = "0.3.0"',
+    "",
+    "[workspace.package]",
+    'version = "0.2.0"',
+    "",
+  ].join("\n"),
+);
+for (const relative of [
+  "README.md",
+  "README.ru.md",
+  "LICENSE",
+  "CHANGELOG.md",
+  "NOTICE",
+  "SECURITY.md",
+  "CONTRIBUTING.md",
+  "docs/signing.md",
+  "docs/verification.md",
+  "samples/SOURCES.md",
+  "third-party/llama.cpp-LICENSE",
+  "third-party/README.md",
+  "assets/fonts/OFL.txt",
+  "assets/fonts/OFL-IBMPlexMono.txt",
+  "assets/fonts/OFL-ArkPixel.txt",
+  "assets/fonts/OFL-FusionPixel.txt",
+  "assets/fonts/README.md",
+]) {
+  copyRepoFile(packageWork, relative);
+}
+mkdirSync(join(packageWork, "docs", "screenshots", "pixel-ui"), {
+  recursive: true,
+});
+writeFileSync(join(packageWork, "docs/screenshots/pixel-ui/dummy.png"), "x");
+mkdirSync(join(packageWork, "runtime", "windows-x64"), { recursive: true });
+writeFileSync(join(packageWork, "runtime/windows-x64/dummy.txt"), "x");
+mkdirSync(join(packageWork, "target", "release"), { recursive: true });
+for (const exe of ["ocr-tool.exe", "ocr-tool-gui.exe"]) {
+  writeFileSync(join(packageWork, "target", "release", exe), "x");
+}
+const packagePsResult = spawnSync(
+  "pwsh",
+  [
+    "-NoProfile",
+    "-File",
+    join(packageWork, "scripts/package.ps1"),
+    "-Target",
+    "windows-x64",
+    "-NoBuild",
+  ],
+  { cwd: packageWork, encoding: "utf8", env: { ...process.env } },
+);
+if (packagePsResult.error) {
+  fail(`cannot run pwsh for package.ps1: ${packagePsResult.error.message}`);
+}
+if ((packagePsResult.status ?? 1) !== 0) {
+  fail(
+    `package.ps1 read the wrong workspace version: ${
+      packagePsResult.stderr || packagePsResult.stdout
+    }`,
+  );
+}
+if (
+  !existsSync(join(packageWork, "dist", "ocr-tool-0.2.0-windows-x64.zip"))
+) {
+  fail("package.ps1 did not produce ocr-tool-0.2.0-windows-x64.zip");
+}
+
+// --- R9: release body checksum instructions must compare -------------------
+const releaseBody = readFileSync(join(root, ".github/release-body.md"), "utf8");
+if (releaseBody.includes("certutil -hashfile")) {
+  fail("Windows checksum instruction must compare, not only print a hash");
+}
+if (!releaseBody.includes("Get-FileHash <файл> -Algorithm SHA256")) {
+  fail("Windows checksum instruction must use Get-FileHash");
+}
+if (!releaseBody.includes("docs/verification.md")) {
+  fail("Windows checksum instruction must point to docs/verification.md");
+}
+for (const fragment of [
+  "sha256sum -c SHA256SUMS",
+  "shasum -a 256 -c SHA256SUMS",
+  "sha256sum -c <архив>.sha256",
+  "shasum -a 256 -c <архив>.sha256",
+]) {
+  if (!releaseBody.includes(fragment)) {
+    fail(`release body lost a checksum instruction: ${fragment}`);
   }
 }
 

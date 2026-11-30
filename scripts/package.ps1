@@ -12,9 +12,25 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
-$Version = (Select-String -Path (Join-Path $Root "Cargo.toml") -Pattern '^version = "([^"]+)"' |
-    Select-Object -First 1).Matches[0].Groups[1].Value
-if (-not $Version) { throw "cannot read workspace version from Cargo.toml" }
+# Read the version only from the [workspace.package] section: a dependency
+# table may contain a `version = "..."` line above it.
+$Version = $null
+$InWorkspacePackage = $false
+foreach ($line in Get-Content -LiteralPath (Join-Path $Root "Cargo.toml")) {
+    if ($line -match '^\s*\[workspace\.package\]\s*$') {
+        $InWorkspacePackage = $true
+        continue
+    }
+    if ($line -match '^\s*\[') {
+        $InWorkspacePackage = $false
+        continue
+    }
+    if ($InWorkspacePackage -and $line -match '^\s*version\s*=\s*"([^"]+)"') {
+        $Version = $Matches[1]
+        break
+    }
+}
+if (-not $Version) { throw "cannot read [workspace.package] version from Cargo.toml" }
 
 Push-Location $Root
 try {

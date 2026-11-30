@@ -15,7 +15,24 @@ if [[ -z "$TARGET" ]]; then
   esac
 fi
 
-VERSION="$(grep -m1 '^version = "' "$ROOT/Cargo.toml" | sed -E 's/version = "([^"]+)"/\1/')"
+# Read the version only from the [workspace.package] section: a dependency
+# table may contain a `version = "..."` line above it. POSIX awk keeps this
+# compatible with macOS bash 3.2.
+VERSION="$(awk '
+  /^\[workspace\.package\][[:space:]]*$/ { inside = 1; next }
+  /^\[/ { inside = 0 }
+  inside && /^[[:space:]]*version[[:space:]]*=/ {
+    line = $0
+    sub(/^[[:space:]]*version[[:space:]]*=[[:space:]]*"/, "", line)
+    sub(/".*$/, "", line)
+    print line
+    exit
+  }
+' "$ROOT/Cargo.toml")"
+if [[ -z "$VERSION" ]]; then
+  echo "cannot read [workspace.package] version from Cargo.toml" >&2
+  exit 1
+fi
 RUNTIME="$ROOT/runtime/$TARGET"
 if [[ ! -d "$RUNTIME" ]]; then
   echo "Runtime not found: $RUNTIME. Run scripts/fetch-runtime.sh $TARGET first." >&2

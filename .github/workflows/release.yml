@@ -46,7 +46,17 @@ jobs:
         shell: bash
         run: |
           tag_version="${GITHUB_REF_NAME#v}"
-          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          cargo_version="$(awk '
+            /^\[workspace\.package\]$/ { inside = 1; next }
+            /^\[/ { inside = 0 }
+            inside && /^version = "/ {
+              line = $0
+              sub(/^version = "/, "", line)
+              sub(/".*$/, "", line)
+              print line
+              exit
+            }
+          ' Cargo.toml)"
           test "$tag_version" = "$cargo_version" || { echo "::error::tag $GITHUB_REF_NAME != workspace version $cargo_version"; exit 1; }
 
       - name: Linux build dependencies
@@ -190,8 +200,8 @@ jobs:
       - name: Compose release notes
         run: |
           version="${GITHUB_REF_NAME#v}"
-          if ! grep -qF "## [${version}]" .github/release-body.md; then
-            echo "::error::.github/release-body.md has no section for ${version}; add '## [${version}](...)' before tagging."
+          if ! grep -qE "^## \\[${version//./\\.}\\]" .github/release-body.md; then
+            echo "::error::.github/release-body.md has no exact '## [${version}]' section heading; add it before tagging."
             exit 1
           fi
           {
