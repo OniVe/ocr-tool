@@ -319,10 +319,12 @@ struct OcrApp {
     /// Shift before Insert, so the release modifier cannot be trusted alone.
     insert_shift: bool,
     /// Set by egui-winit's Ctrl+Insert translation into `Event::Copy`/`Cut`.
-    /// The following Insert release is suppressed only until this deadline;
-    /// C/X releases, any delivered key press and focus loss clear it earlier.
-    /// The deadline keeps a Copy/Cut without a C/X release (context menu,
-    /// programmatic copy, lost keyup) from swallowing a later Shift+Insert.
+    /// The following Insert release is suppressed until this deadline, and
+    /// unconditionally while the release still carries Ctrl (a long hold
+    /// outlives the deadline); C/X releases, any delivered key press and focus
+    /// loss clear it earlier. The deadline keeps a Copy/Cut without a C/X
+    /// release (context menu, programmatic copy, lost keyup) from swallowing a
+    /// later Shift+Insert.
     suppress_insert_until: Option<Instant>,
     /// PNGs written by clipboard pastes in this session; removed on `Drop`.
     pasted: Vec<PathBuf>,
@@ -1816,9 +1818,10 @@ impl eframe::App for OcrApp {
     /// the V release, so the detector must not require `modifiers.command` on
     /// the V release. Focus loss resets the tracked key state. Ctrl+Insert is
     /// turned into `Event::Copy`/`Cut` by egui-winit; the following Insert
-    /// release is suppressed only until a short deadline, cleared earlier by
-    /// any delivered key press. No clipboard access and no status changes
-    /// happen here.
+    /// release is suppressed until a short deadline, or unconditionally while
+    /// it still carries Ctrl (a long hold outlives the deadline), and the
+    /// deadline is cleared earlier by any delivered key press. No clipboard
+    /// access and no status changes happen here.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let paste = paste_release_detected(
             &raw_input.events,
@@ -1978,10 +1981,12 @@ fn file_name_of(path: &str) -> String {
 }
 
 /// How long an `Event::Copy`/`Event::Cut` (egui-winit's Ctrl+Insert
-/// translation) may suppress the following Insert release. A Copy/Cut without
-/// a matching C/X release (context menu, programmatic copy, lost keyup) must
-/// not swallow a later Shift+Insert: once the deadline has passed, the
-/// release pastes.
+/// translation) may suppress the following Insert release when the release no
+/// longer carries Ctrl. A Copy/Cut without a matching C/X release (context
+/// menu, programmatic copy, lost keyup) must not swallow a later Shift+Insert:
+/// once the deadline has passed, the release pastes. The Ctrl modifier on the
+/// release itself is authoritative, so a Ctrl+Insert hold longer than this
+/// grace never pastes.
 const INSERT_RELEASE_SUPPRESS_GRACE: Duration = Duration::from_secs(1);
 
 /// Detect a paste key release in `events` and track plain V presses.
@@ -2000,9 +2005,10 @@ const INSERT_RELEASE_SUPPRESS_GRACE: Duration = Duration::from_secs(1);
 /// Shift, so the release still pastes after Shift is released first.
 ///
 /// Ctrl+Insert becomes `Event::Copy`/`Cut`; the following Insert release is
-/// suppressed only until `suppress_insert_until`. A C/X release, any delivered
-/// key press or focus loss clears the deadline earlier, and an expired
-/// deadline never suppresses.
+/// suppressed while it still carries Ctrl (however long the key was held) or
+/// until `suppress_insert_until`. A C/X release, any delivered key press or
+/// focus loss clears the deadline earlier, and an expired deadline never
+/// suppresses a release that lost Ctrl.
 fn paste_release_detected(
     events: &[egui::Event],
     v_key_down: &mut bool,
@@ -2071,10 +2077,14 @@ fn paste_release_detected(
                     // A swallowed press means egui-winit handled Shift+Insert
                     // itself. A delivered press only pastes when Shift was
                     // held at press time, even if it was released before
-                    // Insert. A valid Copy/Cut deadline suppresses the release;
-                    // an expired deadline (no C/X release arrived) lets the
-                    // next Shift+Insert paste again.
-                    let suppressed = suppress_insert_until.is_some_and(|until| now <= until);
+                    // Insert. The release still carrying Ctrl is egui-winit's
+                    // Ctrl+Insert translation even when a long hold outlived
+                    // the Copy/Cut deadline, so Ctrl suppresses it by itself;
+                    // a valid Copy/Cut deadline suppresses the release that
+                    // lost Ctrl; an expired deadline (no C/X release arrived)
+                    // lets the next Shift+Insert paste again.
+                    let suppressed =
+                        modifiers.ctrl || suppress_insert_until.is_some_and(|until| now <= until);
                     *suppress_insert_until = None;
                     if !suppressed
                         && cfg!(target_os = "windows")
@@ -3482,6 +3492,30 @@ mod tests {
                 "Ctrl+Insert (Copy/Cut) must not paste"
             );
         }
+    }
+
+    #[test]
+    fn ctrl_insert_long_hold_does_not_paste() {
+        let ctx = egui::Context::default();
+        let mut app = OcrApp::new();
+        let mut copy = egui::RawInput {
+            events: vec![egui::Event::Copy],
+            ..Default::default()
+        };
+        <OcrApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut copy);
+        // A long Ctrl+Insert hold: by the time the swallowed press's release
+        // arrives, the Copy deadline has expired. The release still carries
+        // Ctrl, so it must stay suppressed even without a valid deadline.
+        app.suppress_insert_until = Some(Instant::now() - Duration::from_secs(1));
+        let mut release = egui::RawInput {
+            events: vec![key_event(egui::Key::Insert, false, egui::Modifiers::CTRL)],
+            ..Default::default()
+        };
+        <OcrApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut release);
+        assert!(
+            !app.paste_requested,
+            "a Ctrl+Insert release after the deadline must not paste"
+        );
     }
 
     #[test]

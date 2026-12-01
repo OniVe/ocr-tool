@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GUI: paste an image from the system clipboard with `Ctrl+V` or the
   **PASTE** button. The image is saved as a temporary PNG and added to the
   document list.
-- 245 workspace tests (247 on Unix).
+- 246 workspace tests (248 on Unix).
 
 ### Notes
 

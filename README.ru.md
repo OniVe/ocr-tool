@@ -110,8 +110,8 @@
 
 Версия **0.2.0**. Локально собрано и проверено на **Windows 11 x64**, Rust 1.99
 MSVC, NVIDIA RTX 3060 12 ГБ (сборка Vulkan), llama.cpp **b12535**, PDFium
-**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. **245** тестов
-workspace проходит на Windows (**247** на Unix: два платформенных теста);
+**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. **246** тестов
+workspace проходит на Windows (**248** на Unix: два платформенных теста);
 Linux и macOS проверяются в CI-матрице
 (`.github/workflows/ci.yml`), а не на локальном железе. Архивы v0.2.0 **без
 подписи**, но с `SHA256SUMS` и build provenance attestations GitHub;
@@ -623,7 +623,7 @@ runtime (кнопка GUI **СКАЧАТЬ ДВИЖОК** или `runtime downlo
 
 ```bash
 cargo fmt --all -- --check
-cargo test --workspace   # 245 тестов (247 на Unix)
+cargo test --workspace   # 246 тестов (248 на Unix)
 cargo build --release
 ```
 
