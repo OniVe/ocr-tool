@@ -454,6 +454,8 @@ fn first_non_empty(grid: &TableGrid, row: usize) -> String {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TableColumns {
     pub header_rows: usize,
+    pub code: Option<usize>,
+    pub name: Option<usize>,
     pub quantity: Option<usize>,
     pub price: Option<usize>,
     pub total: Option<usize>,
@@ -509,6 +511,8 @@ impl TableColumns {
 
         let find =
             |predicate: &dyn Fn(&str) -> bool| normalized.iter().position(|text| predicate(text));
+        let code = find(&|text| text.contains("код товара"));
+        let name = find(&|text| text.contains("наименование"));
         let quantity = find(&|text| text.contains("количество"));
         let price = find(&|text| text.contains("цена") && !text.contains("стоимость"));
         let total = find(&|text| {
@@ -529,6 +533,8 @@ impl TableColumns {
         }
         Some(Self {
             header_rows,
+            code,
+            name,
             quantity,
             price,
             total,

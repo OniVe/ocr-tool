@@ -520,6 +520,7 @@ pub fn run_detail_pass(
                 .count();
             let applied = settings.detail_apply.applies_table()
                 && fused.confidence != Confidence::Low
+                && fused.arithmetic_pass
                 && fused.cells_changed > 0
                 && work.block_index.is_some()
                 && table_blocks_in_region == 1;
@@ -552,10 +553,12 @@ pub fn run_detail_pass(
                 applied,
                 votes: fused.votes,
                 cells_changed: fused.cells_changed,
+                arithmetic_pass: fused.arithmetic_pass,
                 original: original_html,
                 fused: fused_html,
                 candidates: candidate_summaries.clone(),
                 warnings: fused.warnings.clone(),
+                notes: fused.notes.clone(),
             });
             if fused.confidence == Confidence::Low {
                 warnings.extend(

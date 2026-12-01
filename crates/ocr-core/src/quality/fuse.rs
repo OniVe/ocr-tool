@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use crate::table::{normalize_cell_text, TableCell, TableGrid};
 
-use super::checks::{detect_table_columns, TableColumns};
+use super::checks::{analyze_table, detect_table_columns, TableColumns};
 use super::fields::{ExtractedFields, FieldHit, FieldKind};
 use super::money::{
     parse_money_kopecks, parse_quantity_milli, parse_rate_hundredths, quantity_variants,
@@ -33,7 +33,10 @@ pub struct FusedTable {
     pub confidence: Confidence,
     pub votes: u32,
     pub cells_changed: usize,
+    pub arithmetic_pass: bool,
+    pub critical_disagreements: usize,
     pub warnings: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 /// One field candidate from a scale.
@@ -126,16 +129,19 @@ pub fn fuse_tables(candidates: &[TableCandidate]) -> Option<FusedTable> {
     let mut fused = reference.clone();
     let mut confidence = vec![vec![Confidence::High; columns]; rows];
     let mut cells_changed = 0usize;
-    let mut low_cells = Vec::new();
+    let mut notes = Vec::new();
 
     if compatible.len() < 2 {
-        warnings.push("only one table candidate; original kept".to_string());
+        notes.push("only one comparable table candidate; base already matches fused".to_string());
         return Some(FusedTable {
-            grid: fused,
-            confidence: Confidence::Low,
+            grid: fused.clone(),
+            confidence: Confidence::Medium,
             votes: 1,
             cells_changed: 0,
+            arithmetic_pass: table_arithmetic_pass(&fused),
+            critical_disagreements: 0,
             warnings,
+            notes,
         });
     }
 
@@ -160,7 +166,7 @@ pub fn fuse_tables(candidates: &[TableCandidate]) -> Option<FusedTable> {
             }
             let keys: Vec<String> = values.iter().map(|value| cell_key(kind, value)).collect();
             let base_key = cell_key(kind, &reference_cell.text);
-            let (chosen_key, cell_confidence) = vote_key(&keys, &base_key);
+            let (chosen_key, cell_confidence) = vote_cell(kind, &keys, &base_key);
             confidence[row][column] = cell_confidence;
             if chosen_key != base_key {
                 if let Some(index) = keys.iter().position(|key| *key == chosen_key) {
@@ -173,9 +179,6 @@ pub fn fuse_tables(candidates: &[TableCandidate]) -> Option<FusedTable> {
                     fused.rows[row][column] = Some(cell);
                     cells_changed += 1;
                 }
-            }
-            if cell_confidence == Confidence::Low {
-                low_cells.push(format!("r{}c{}", row + 1, column + 1));
             }
         }
     }
@@ -192,21 +195,53 @@ pub fn fuse_tables(candidates: &[TableCandidate]) -> Option<FusedTable> {
         warnings.extend(solver.warnings);
     }
 
-    let confidence = min_confidence(&confidence);
-    if !low_cells.is_empty() {
+    let arithmetic_pass = table_arithmetic_pass(&fused);
+    let (critical_total, critical_low, low_cells) =
+        count_critical_disagreements(reference, &confidence, table_columns.as_ref());
+    let base_matches = fused == *reference;
+    let ratio = if critical_total == 0 {
+        0.0
+    } else {
+        critical_low as f64 / critical_total as f64
+    };
+    let confidence = if !arithmetic_pass {
+        Confidence::Low
+    } else if base_matches {
+        if critical_low == 0 {
+            Confidence::High
+        } else {
+            Confidence::Medium
+        }
+    } else if critical_low == 0 {
+        Confidence::High
+    } else if ratio <= 0.05 {
+        Confidence::Medium
+    } else {
+        Confidence::Low
+    };
+
+    if cells_changed == 0 {
+        notes.push("base already matches fused".to_string());
+    }
+    if critical_low > 0 {
         let shown = low_cells
             .iter()
             .take(8)
             .cloned()
             .collect::<Vec<_>>()
             .join(", ");
-        warnings.push(format!(
-            "table: {} cell(s) disagree ({shown}); original kept",
-            low_cells.len()
-        ));
+        if confidence == Confidence::Low {
+            warnings.push(format!(
+                "table: {critical_low} critical cell(s) disagree ({shown}); original kept"
+            ));
+        } else {
+            notes.push(format!(
+                "candidate differences in {critical_low} critical cell(s) ({shown}); base kept"
+            ));
+        }
     }
-    if confidence == Confidence::Low && low_cells.is_empty() {
-        warnings.push("table confidence is low; original content kept".to_string());
+    if confidence == Confidence::Low && !arithmetic_pass {
+        warnings.push("table arithmetic failed after fusion; original kept".to_string());
     }
     let votes = compatible.len() as u32;
     Some(FusedTable {
@@ -214,8 +249,103 @@ pub fn fuse_tables(candidates: &[TableCandidate]) -> Option<FusedTable> {
         confidence,
         votes,
         cells_changed,
+        arithmetic_pass,
+        critical_disagreements: critical_low,
         warnings,
+        notes,
     })
+}
+
+fn table_arithmetic_pass(grid: &TableGrid) -> bool {
+    let (checks, _) = analyze_table(grid, 0);
+    !checks
+        .iter()
+        .any(|check| check.status == super::report::CheckStatus::Fail)
+}
+
+fn count_critical_disagreements(
+    reference: &TableGrid,
+    confidence: &[Vec<Confidence>],
+    columns: Option<&TableColumns>,
+) -> (usize, usize, Vec<String>) {
+    let header_rows = columns.map(|columns| columns.header_rows).unwrap_or(0);
+    let mut total = 0usize;
+    let mut low = 0usize;
+    let mut low_cells = Vec::new();
+    for row in header_rows..reference.height() {
+        let total_row = first_text(reference, row).to_lowercase();
+        let total_row = total_row.contains("всего") || total_row.contains("итого");
+        for column in 0..reference.width() {
+            if reference.rows[row][column].is_none() {
+                continue;
+            }
+            let critical = is_critical(columns, column, total_row);
+            if critical {
+                total += 1;
+            }
+            if confidence[row][column] == Confidence::Low {
+                low_cells.push(format!("r{}c{}", row + 1, column + 1));
+                if critical {
+                    low += 1;
+                }
+            }
+        }
+    }
+    (total, low, low_cells)
+}
+
+fn is_critical(columns: Option<&TableColumns>, column: usize, total_row: bool) -> bool {
+    let Some(columns) = columns else {
+        return false;
+    };
+    if total_row {
+        return is_numeric_column(columns, column);
+    }
+    columns.code == Some(column)
+        || columns.name == Some(column)
+        || is_numeric_column(columns, column)
+}
+
+fn is_numeric_column(columns: &TableColumns, column: usize) -> bool {
+    columns.quantity == Some(column)
+        || columns.price == Some(column)
+        || columns.total == Some(column)
+        || columns.vat_amount == Some(column)
+        || columns.total_with_vat == Some(column)
+        || columns.vat_rate == Some(column)
+}
+
+fn vote_cell(kind: CellKind, keys: &[String], base_key: &str) -> (String, Confidence) {
+    if keys.is_empty() {
+        return (base_key.to_string(), Confidence::Low);
+    }
+    if keys.iter().all(|key| key == &keys[0]) {
+        return (keys[0].clone(), Confidence::High);
+    }
+    if kind == CellKind::Name {
+        let all_close = keys
+            .iter()
+            .all(|left| keys.iter().all(|right| similarity(left, right) >= 0.95));
+        if all_close {
+            return (base_key.to_string(), Confidence::High);
+        }
+    }
+    if kind.is_numeric() {
+        let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+        for key in keys {
+            *counts.entry(key.as_str()).or_default() += 1;
+        }
+        if let Some((majority, votes)) = counts
+            .iter()
+            .max_by_key(|(_, votes)| **votes)
+            .map(|(key, votes)| (*key, *votes))
+        {
+            if votes >= 2 {
+                return (majority.to_string(), Confidence::Medium);
+            }
+        }
+    }
+    vote_key(keys, base_key)
 }
 
 /// Fuse header fields. INN/KPP are filtered by checksum first; other fields use
@@ -625,16 +755,28 @@ fn levenshtein(left: &[char], right: &[char]) -> usize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CellKind {
     Text,
+    Code,
+    Name,
     Quantity,
     Money,
     Rate,
+}
+
+impl CellKind {
+    fn is_numeric(self) -> bool {
+        matches!(self, CellKind::Quantity | CellKind::Money | CellKind::Rate)
+    }
 }
 
 fn cell_kind(columns: Option<&TableColumns>, column: usize) -> CellKind {
     let Some(columns) = columns else {
         return CellKind::Text;
     };
-    if columns.quantity == Some(column) {
+    if columns.code == Some(column) {
+        CellKind::Code
+    } else if columns.name == Some(column) {
+        CellKind::Name
+    } else if columns.quantity == Some(column) {
         CellKind::Quantity
     } else if columns.price == Some(column)
         || columns.total == Some(column)
@@ -653,33 +795,29 @@ fn cell_key(kind: CellKind, text: &str) -> String {
     match kind {
         CellKind::Quantity => parse_quantity_milli(text)
             .map(|value| format!("q:{}", value.milli))
-            .unwrap_or_else(|| format!("t:{}", normalize_cell_text(text).to_lowercase())),
+            .unwrap_or_else(|| text_key(text)),
         CellKind::Money => parse_money_kopecks(text)
             .map(|value| format!("m:{value}"))
-            .unwrap_or_else(|| format!("t:{}", normalize_cell_text(text).to_lowercase())),
+            .unwrap_or_else(|| text_key(text)),
         CellKind::Rate => parse_rate_hundredths(text)
             .map(|value| format!("r:{value}"))
-            .unwrap_or_else(|| format!("t:{}", normalize_cell_text(text).to_lowercase())),
-        CellKind::Text => format!("t:{}", normalize_cell_text(text).to_lowercase()),
+            .unwrap_or_else(|| text_key(text)),
+        CellKind::Text | CellKind::Code | CellKind::Name => text_key(text),
     }
 }
 
-fn min_confidence(grid: &[Vec<Confidence>]) -> Confidence {
-    if grid
-        .iter()
-        .flatten()
-        .any(|confidence| *confidence == Confidence::Low)
-    {
-        Confidence::Low
-    } else if grid
-        .iter()
-        .flatten()
-        .any(|confidence| *confidence == Confidence::Medium)
-    {
-        Confidence::Medium
-    } else {
-        Confidence::High
+/// Formatting-insensitive comparison key: case, quotes, dashes, punctuation
+/// and line breaks are ignored; placeholders normalize to an empty key.
+fn text_key(text: &str) -> String {
+    let normalized = normalize_cell_text(text).to_lowercase().replace('ё', "е");
+    let compact = normalized
+        .trim_matches(|ch: char| matches!(ch, '-' | '—' | '–' | 'x' | 'х' | '.' | ' '))
+        .to_string();
+    if compact.is_empty() {
+        return "t:".to_string();
     }
+    let filtered: String = compact.chars().filter(|ch| ch.is_alphanumeric()).collect();
+    format!("t:{filtered}")
 }
 
 struct SolverOutcome {
@@ -885,7 +1023,7 @@ fn base_value(
         CellKind::Quantity => parse_quantity_milli(text).map(|value| value.milli),
         CellKind::Money => parse_money_kopecks(text),
         CellKind::Rate => parse_rate_hundredths(text),
-        CellKind::Text => None,
+        CellKind::Text | CellKind::Code | CellKind::Name => None,
     }?;
     Some((value, text.to_string()))
 }
@@ -1177,16 +1315,96 @@ mod tests {
     }
 
     #[test]
-    fn two_disagreeing_scales_keep_the_base_and_warn() {
+    fn two_disagreeing_scales_keep_the_base_without_low_confidence() {
         let bad = TABLE.replace("00-00000091", "00-00030031");
         let candidates = vec![candidate(TABLE, 0, "base"), candidate(&bad, 384, "detail")];
         let fused = fuse_tables(&candidates).unwrap();
         assert_eq!(fused.grid.cell_text(1, 0), "00-00000091");
+        assert_eq!(fused.confidence, Confidence::Medium);
+        assert_eq!(fused.cells_changed, 0);
+        assert!(fused
+            .notes
+            .iter()
+            .any(|note| note.contains("base already matches")));
+        assert!(!fused
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("low confidence")));
+    }
+
+    #[test]
+    fn header_label_differences_do_not_lower_confidence() {
+        let changed_headers = TABLE
+            .replace("<th>Наименование</th>", "<th>Наименование товара</th>")
+            .replace("<th>Количество</th>", "<th>Кол-во</th>");
+        let candidates = vec![
+            candidate(TABLE, 0, "base"),
+            candidate(&changed_headers, 384, "detail"),
+            candidate(TABLE, 576, "detail"),
+        ];
+        let fused = fuse_tables(&candidates).unwrap();
+        assert_eq!(fused.confidence, Confidence::High, "{fused:?}");
+        assert_eq!(fused.cells_changed, 0);
+        assert!(fused.warnings.is_empty(), "{:?}", fused.warnings);
+        assert!(fused
+            .notes
+            .iter()
+            .any(|note| note.contains("base already matches")));
+    }
+
+    #[test]
+    fn an_extra_totals_row_is_ignored_after_alignment() {
+        let totals = r#"<tr><td colspan="4">Всего к оплате</td><td>601 505.00</td><td></td><td>30 075.25</td><td>631 580.25</td></tr>"#;
+        let taller = TABLE.replace("</table>", &format!("{totals}</table>"));
+        let candidates = vec![
+            candidate(TABLE, 0, "base"),
+            candidate(&taller, 384, "detail"),
+            candidate(TABLE, 576, "detail"),
+        ];
+        let fused = fuse_tables(&candidates).unwrap();
+        assert_eq!(fused.grid.height(), 2);
+        assert_eq!(fused.confidence, Confidence::High, "{fused:?}");
+        assert!(!fused
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("ignored")));
+    }
+
+    #[test]
+    fn a_two_of_three_numeric_vote_is_applied() {
+        let wrong_price = TABLE.replacen(
+            "<td>601 505.00</td><td>601 505.00</td>",
+            "<td>601 505.99</td><td>601 505.00</td>",
+            1,
+        );
+        let candidates = vec![
+            candidate(&wrong_price, 0, "base"),
+            candidate(TABLE, 384, "detail"),
+            candidate(TABLE, 576, "detail"),
+        ];
+        let fused = fuse_tables(&candidates).unwrap();
+        assert_eq!(fused.grid.cell_text(1, 3), "601 505.00");
+        assert!(fused.cells_changed >= 1);
+        assert!(fused.arithmetic_pass);
+        assert_ne!(fused.confidence, Confidence::Low, "{fused:?}");
+    }
+
+    #[test]
+    fn a_genuine_critical_change_with_failed_arithmetic_is_low() {
+        let wrong_total = TABLE.replace("<td>631 580.25</td>", "<td>631 580.35</td>");
+        let candidates = vec![
+            candidate(TABLE, 0, "base"),
+            candidate(&wrong_total, 384, "detail"),
+            candidate(&wrong_total, 576, "detail"),
+        ];
+        let fused = fuse_tables(&candidates).unwrap();
+        assert_eq!(fused.grid.cell_text(1, 7), "631 580.35");
+        assert!(!fused.arithmetic_pass);
         assert_eq!(fused.confidence, Confidence::Low);
         assert!(fused
             .warnings
             .iter()
-            .any(|warning| warning.contains("disagree")));
+            .any(|warning| warning.contains("arithmetic")));
     }
 
     #[test]

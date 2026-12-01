@@ -119,12 +119,16 @@ pub struct TableReport {
     pub votes: u32,
     #[serde(default)]
     pub cells_changed: usize,
+    #[serde(default)]
+    pub arithmetic_pass: bool,
     pub original: String,
     pub fused: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<TableCandidateSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
