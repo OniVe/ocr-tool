@@ -13,13 +13,15 @@ pub mod pages;
 pub mod process;
 pub mod progress;
 pub mod prompt;
+pub mod quality;
 pub mod rotation;
 pub mod table;
 
 pub use config::{
     app_data_dir, default_model_dir, default_runtime_dir, discover_model_paths, model_dir_source,
-    platform_tag, resolve_model_dir, runtime_dir_names, BlockExtraction, Device, ModelPaths,
-    OutputFormat, DEFAULT_MMPROJ_FILE, DEFAULT_MODEL_FILE, DEFAULT_MODEL_SUBDIR, LLAMA_ENV,
+    parse_detail_scales, platform_tag, resolve_model_dir, runtime_dir_names, BlockExtraction,
+    DetailApply, DetailOnCpu, DetailPass, Device, ModelPaths, OutputFormat, QualityReportMode,
+    QualitySettings, DEFAULT_MMPROJ_FILE, DEFAULT_MODEL_FILE, DEFAULT_MODEL_SUBDIR, LLAMA_ENV,
     MODEL_ENV, PDFIUM_ENV, RUNTIME_TAG,
 };
 pub use html::{
@@ -34,5 +36,13 @@ pub use pages::{parse_page_selection, validate_page_spec};
 pub use process::hide_console;
 pub use progress::{LogLevel, ProgressEvent};
 pub use prompt::OCR_LAYOUT_PROMPT;
+pub use quality::{
+    analyze_table, dates_equal, extract_fields, find_date, format_money, format_quantity,
+    inn_valid, kpp_valid, normalize_field, normalize_tax_id, parse_date, parse_money_kopecks,
+    parse_quantity_milli, parse_rate_hundredths, quantity_variants, run_checks, CheckStatus,
+    Confidence, DetailReport, ExtractedFields, FieldCandidate, FieldHit, FieldKind, FieldReport,
+    PageQualityStats, QualityCheck, QualityReport, QualityStatus, QualitySummary, Quantity,
+    RegionReport, QUALITY_JSON_SCHEMA,
+};
 pub use rotation::Rotation;
-pub use table::table_to_csv;
+pub use table::{html_table_grid, normalize_cell_text, table_to_csv, TableCell, TableGrid};

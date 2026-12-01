@@ -2,6 +2,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::quality::QualitySummary;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocumentMeta {
     pub source: String,
@@ -23,6 +25,9 @@ pub struct DocumentMeta {
     /// All extracted block files (PNGs and typed md/html/csv/tex/txt).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<String>,
+    /// Short quality status; the full report is `<stem>_quality.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<QualitySummary>,
     pub generated_at: String,
 }
 

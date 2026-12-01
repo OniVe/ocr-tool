@@ -9,8 +9,9 @@ use ocr_app::runtime::{download_runtime, runtime_assets, verify_runtime, Runtime
 use ocr_app::{doctor, download_models, preflight, print_doctor, run_job, JobOptions};
 use ocr_app::{DEFAULT_IMAGE_MAX_TOKENS, FAST_IMAGE_MAX_TOKENS};
 use ocr_core::{
-    default_runtime_dir, resolve_model_dir, BlockExtraction, Device, LogLevel, OutputFormat,
-    ProgressEvent, Rotation, MODEL_ENV, RUNTIME_TAG,
+    default_runtime_dir, resolve_model_dir, BlockExtraction, DetailApply, DetailOnCpu, DetailPass,
+    Device, LogLevel, OutputFormat, ProgressEvent, QualityReportMode, QualitySettings, Rotation,
+    MODEL_ENV, RUNTIME_TAG,
 };
 
 #[derive(Parser)]
@@ -134,6 +135,66 @@ struct OcrArgs {
     /// Print the final report as JSON on stdout (progress still goes to stderr)
     #[arg(long)]
     json: bool,
+
+    /// Multi-scale detail pass: auto (pages with a table/header), always or off
+    #[arg(
+        long,
+        default_value = "auto",
+        value_name = "auto|always|off",
+        value_parser = parse_detail_pass
+    )]
+    detail_pass: DetailPass,
+
+    /// Detail-pass scales as multipliers of the base DPI (default 2,3)
+    #[arg(
+        long,
+        default_value = "2,3",
+        value_name = "2,3",
+        value_delimiter = ',',
+        value_parser = parse_scale
+    )]
+    detail_scales: Vec<u32>,
+
+    /// Maximum extra OCR requests per page for the detail pass (0 disables)
+    #[arg(long, default_value_t = 6)]
+    detail_max_requests: u32,
+
+    /// What the detail pass may replace: all, table, header or report only
+    #[arg(
+        long,
+        default_value = "all",
+        value_name = "all|table|header|report",
+        value_parser = parse_detail_apply
+    )]
+    detail_apply: DetailApply,
+
+    /// Validate INN/KPP and table arithmetic (on/off, default on)
+    #[arg(
+        long,
+        default_value = "on",
+        value_name = "on|off",
+        value_parser = parse_on_off,
+        action = clap::ArgAction::Set
+    )]
+    quality_checks: bool,
+
+    /// Quality report: json (default), md, all or off
+    #[arg(
+        long,
+        default_value = "json",
+        value_name = "json|md|all|off",
+        value_parser = parse_quality_report
+    )]
+    quality_report: QualityReportMode,
+
+    /// Run the detail pass on CPU: skip (default) or allow
+    #[arg(
+        long,
+        default_value = "skip",
+        value_name = "skip|allow",
+        value_parser = parse_detail_on_cpu
+    )]
+    detail_on_cpu: DetailOnCpu,
 }
 
 #[derive(Args)]
@@ -235,6 +296,41 @@ fn parse_rotation(value: &str) -> Result<Rotation, String> {
     value.parse()
 }
 
+fn parse_detail_pass(value: &str) -> Result<DetailPass, String> {
+    value.parse()
+}
+
+fn parse_scale(value: &str) -> Result<u32, String> {
+    let scale: u32 = value
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid detail scale '{value}' (expected a number 1..=8)"))?;
+    if !(1..=8).contains(&scale) {
+        return Err(format!("detail scale {scale} is out of range (1..=8)"));
+    }
+    Ok(scale)
+}
+
+fn parse_detail_apply(value: &str) -> Result<DetailApply, String> {
+    value.parse()
+}
+
+fn parse_quality_report(value: &str) -> Result<QualityReportMode, String> {
+    value.parse()
+}
+
+fn parse_detail_on_cpu(value: &str) -> Result<DetailOnCpu, String> {
+    value.parse()
+}
+
+fn parse_on_off(value: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "on" | "yes" | "true" | "1" => Ok(true),
+        "off" | "no" | "false" | "0" => Ok(false),
+        other => Err(format!("invalid value '{other}' (expected on or off)")),
+    }
+}
+
 /// `--extract-images` is the old boolean alias for `--extract-blocks images`.
 fn effective_extract_blocks(alias: bool, mode: BlockExtraction) -> BlockExtraction {
     if alias {
@@ -295,6 +391,15 @@ fn run_ocr(args: OcrArgs) -> Result<i32> {
         parallel_pages: args.parallel_pages,
         request_timeout_secs: args.timeout,
         extract_blocks: effective_extract_blocks(args.extract_images, args.extract_blocks),
+        quality: QualitySettings {
+            detail_pass: args.detail_pass,
+            detail_scales: args.detail_scales,
+            detail_max_requests: args.detail_max_requests,
+            detail_apply: args.detail_apply,
+            quality_checks: args.quality_checks,
+            quality_report: args.quality_report,
+            detail_on_cpu: args.detail_on_cpu,
+        },
         preloaded_server: None,
     };
 
@@ -757,6 +862,113 @@ mod tests {
                     effective_extract_blocks(args.extract_images, args.extract_blocks),
                     BlockExtraction::Images
                 );
+            }
+            _ => panic!("expected ocr"),
+        }
+    }
+
+    #[test]
+    fn quality_flags_default_to_the_owner_decision() {
+        let cli = Cli::try_parse_from(["ocr-tool", "ocr", "a.pdf"]).unwrap();
+        match cli.command {
+            Command::Ocr(args) => {
+                assert_eq!(args.detail_pass, DetailPass::Auto);
+                assert_eq!(args.detail_scales, vec![2, 3]);
+                assert_eq!(args.detail_max_requests, 6);
+                assert_eq!(args.detail_apply, DetailApply::All);
+                assert!(args.quality_checks);
+                assert_eq!(args.quality_report, QualityReportMode::Json);
+                assert_eq!(args.detail_on_cpu, DetailOnCpu::Skip);
+            }
+            _ => panic!("expected ocr"),
+        }
+    }
+
+    #[test]
+    fn quality_flags_accept_every_documented_value() {
+        let cli = Cli::try_parse_from([
+            "ocr-tool",
+            "ocr",
+            "a.pdf",
+            "--detail-pass",
+            "always",
+            "--detail-scales",
+            "2,4",
+            "--detail-max-requests",
+            "3",
+            "--detail-apply",
+            "header",
+            "--quality-checks",
+            "off",
+            "--quality-report",
+            "all",
+            "--detail-on-cpu",
+            "allow",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Ocr(args) => {
+                assert_eq!(args.detail_pass, DetailPass::Always);
+                assert_eq!(args.detail_scales, vec![2, 4]);
+                assert_eq!(args.detail_max_requests, 3);
+                assert_eq!(args.detail_apply, DetailApply::Header);
+                assert!(!args.quality_checks);
+                assert_eq!(args.quality_report, QualityReportMode::All);
+                assert_eq!(args.detail_on_cpu, DetailOnCpu::Allow);
+            }
+            _ => panic!("expected ocr"),
+        }
+    }
+
+    #[test]
+    fn quality_flags_reject_bad_values() {
+        for args in [
+            vec!["--detail-pass", "sometimes"],
+            vec!["--detail-scales", "2,9"],
+            vec!["--detail-scales", ""],
+            vec!["--detail-apply", "nothing"],
+            vec!["--quality-checks", "maybe"],
+            vec!["--quality-report", "pdf"],
+            vec!["--detail-on-cpu", "always"],
+        ] {
+            let mut argv = vec!["ocr-tool", "ocr", "a.pdf"];
+            argv.extend(args.iter().copied());
+            assert!(
+                Cli::try_parse_from(argv).is_err(),
+                "expected a parse error for {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn quality_settings_are_plumbed_into_job_options() {
+        let cli = Cli::try_parse_from([
+            "ocr-tool",
+            "ocr",
+            "a.pdf",
+            "--detail-pass",
+            "off",
+            "--quality-report",
+            "md",
+            "--detail-scales",
+            "1",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Ocr(args) => {
+                let settings = QualitySettings {
+                    detail_pass: args.detail_pass,
+                    detail_scales: args.detail_scales.clone(),
+                    detail_max_requests: args.detail_max_requests,
+                    detail_apply: args.detail_apply,
+                    quality_checks: args.quality_checks,
+                    quality_report: args.quality_report,
+                    detail_on_cpu: args.detail_on_cpu,
+                };
+                assert_eq!(settings.detail_pass, DetailPass::Off);
+                assert_eq!(settings.quality_report, QualityReportMode::Md);
+                assert_eq!(settings.extra_scales(), Vec::<u32>::new());
+                assert!(settings.validate().is_ok());
             }
             _ => panic!("expected ocr"),
         }

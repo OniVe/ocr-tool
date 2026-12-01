@@ -172,6 +172,301 @@ impl FromStr for BlockExtraction {
     }
 }
 
+/// When the multi-scale detail pass runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DetailPass {
+    /// Only pages with a table or a header region.
+    #[default]
+    Auto,
+    /// Every page with a table or header region (identical to Auto in practice,
+    /// but the intent is logged and recorded in the report).
+    Always,
+    /// No extra OCR requests; first-pass checks can still run.
+    Off,
+}
+
+impl DetailPass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DetailPass::Auto => "auto",
+            DetailPass::Always => "always",
+            DetailPass::Off => "off",
+        }
+    }
+
+    pub fn enabled(self) -> bool {
+        !matches!(self, DetailPass::Off)
+    }
+}
+
+impl fmt::Display for DetailPass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for DetailPass {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(DetailPass::Auto),
+            "always" | "on" => Ok(DetailPass::Always),
+            "off" | "none" => Ok(DetailPass::Off),
+            other => Err(format!(
+                "invalid detail pass '{other}' (expected auto, always or off)"
+            )),
+        }
+    }
+}
+
+/// Which parts of the content the detail pass may replace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DetailApply {
+    #[default]
+    All,
+    Table,
+    Header,
+    /// Report only; never modify the recognized content.
+    Report,
+}
+
+impl DetailApply {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DetailApply::All => "all",
+            DetailApply::Table => "table",
+            DetailApply::Header => "header",
+            DetailApply::Report => "report",
+        }
+    }
+
+    pub fn applies_table(self) -> bool {
+        matches!(self, DetailApply::All | DetailApply::Table)
+    }
+
+    pub fn applies_header(self) -> bool {
+        matches!(self, DetailApply::All | DetailApply::Header)
+    }
+}
+
+impl fmt::Display for DetailApply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for DetailApply {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "all" => Ok(DetailApply::All),
+            "table" => Ok(DetailApply::Table),
+            "header" => Ok(DetailApply::Header),
+            "report" | "none" => Ok(DetailApply::Report),
+            other => Err(format!(
+                "invalid detail apply '{other}' (expected all, table, header or report)"
+            )),
+        }
+    }
+}
+
+/// Where the quality report is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum QualityReportMode {
+    /// `<stem>_quality.json` (default).
+    #[default]
+    Json,
+    /// A checks section in Markdown/HTML, no JSON file.
+    Md,
+    /// Both the JSON file and the Markdown/HTML section.
+    All,
+    /// No report file and no section.
+    Off,
+}
+
+impl QualityReportMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            QualityReportMode::Json => "json",
+            QualityReportMode::Md => "md",
+            QualityReportMode::All => "all",
+            QualityReportMode::Off => "off",
+        }
+    }
+
+    pub fn writes_json(self) -> bool {
+        matches!(self, QualityReportMode::Json | QualityReportMode::All)
+    }
+
+    pub fn writes_markdown(self) -> bool {
+        matches!(self, QualityReportMode::Md | QualityReportMode::All)
+    }
+
+    pub fn enabled(self) -> bool {
+        !matches!(self, QualityReportMode::Off)
+    }
+}
+
+impl fmt::Display for QualityReportMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for QualityReportMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "json" => Ok(QualityReportMode::Json),
+            "md" | "markdown" => Ok(QualityReportMode::Md),
+            "all" => Ok(QualityReportMode::All),
+            "off" | "none" => Ok(QualityReportMode::Off),
+            other => Err(format!(
+                "invalid quality report '{other}' (expected json, md, all or off)"
+            )),
+        }
+    }
+}
+
+/// Whether the detail pass may run on a CPU-only engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DetailOnCpu {
+    /// Skip with a warning (default): a page can take hours on CPU.
+    #[default]
+    Skip,
+    Allow,
+}
+
+impl DetailOnCpu {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DetailOnCpu::Skip => "skip",
+            DetailOnCpu::Allow => "allow",
+        }
+    }
+}
+
+impl fmt::Display for DetailOnCpu {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for DetailOnCpu {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "skip" => Ok(DetailOnCpu::Skip),
+            "allow" | "on" => Ok(DetailOnCpu::Allow),
+            other => Err(format!(
+                "invalid detail-on-cpu '{other}' (expected skip or allow)"
+            )),
+        }
+    }
+}
+
+/// Quality/detail-pass settings shared by the CLI, GUI and job runner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualitySettings {
+    pub detail_pass: DetailPass,
+    /// Multipliers over the base DPI. `[1]` means base only.
+    pub detail_scales: Vec<u32>,
+    pub detail_max_requests: u32,
+    pub detail_apply: DetailApply,
+    pub quality_checks: bool,
+    pub quality_report: QualityReportMode,
+    pub detail_on_cpu: DetailOnCpu,
+}
+
+impl Default for QualitySettings {
+    fn default() -> Self {
+        Self {
+            detail_pass: DetailPass::Auto,
+            detail_scales: vec![2, 3],
+            detail_max_requests: 6,
+            detail_apply: DetailApply::All,
+            quality_checks: true,
+            quality_report: QualityReportMode::Json,
+            detail_on_cpu: DetailOnCpu::Skip,
+        }
+    }
+}
+
+impl QualitySettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.detail_scales.is_empty() {
+            return Err("detail scales must not be empty".to_string());
+        }
+        if self.detail_scales.len() > 8 {
+            return Err("at most 8 detail scales are allowed".to_string());
+        }
+        if self
+            .detail_scales
+            .iter()
+            .any(|scale| !(1..=8).contains(scale))
+        {
+            return Err("detail scales must be between 1 and 8".to_string());
+        }
+        if self.detail_max_requests > 64 {
+            return Err("detail max requests must be at most 64".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn applies_table(&self) -> bool {
+        self.detail_pass.enabled() && self.detail_apply.applies_table()
+    }
+
+    pub fn applies_header(&self) -> bool {
+        self.detail_pass.enabled() && self.detail_apply.applies_header()
+    }
+
+    /// Multipliers that actually require an extra request (`> 1`).
+    pub fn extra_scales(&self) -> Vec<u32> {
+        let mut scales: Vec<u32> = self
+            .detail_scales
+            .iter()
+            .copied()
+            .filter(|scale| *scale > 1)
+            .collect();
+        scales.sort_unstable();
+        scales.dedup();
+        scales
+    }
+}
+
+/// Parse `--detail-scales 2,3` into unique multipliers.
+pub fn parse_detail_scales(value: &str) -> Result<Vec<u32>, String> {
+    let mut scales = Vec::new();
+    for part in value.split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace()) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let scale: u32 = part
+            .parse()
+            .map_err(|_| format!("invalid detail scale '{part}' (expected a number 1..=8)"))?;
+        if !(1..=8).contains(&scale) {
+            return Err(format!("detail scale {scale} is out of range (1..=8)"));
+        }
+        if !scales.contains(&scale) {
+            scales.push(scale);
+        }
+    }
+    if scales.is_empty() {
+        return Err("detail scales must not be empty (use 1 for the base scale only)".to_string());
+    }
+    Ok(scales)
+}
+
 /// Model files actually used for one job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelPaths {
@@ -455,6 +750,93 @@ mod tests {
         let found = discover_model_paths(tmp.path()).unwrap();
         assert_eq!(found.model, tmp.path().join(DEFAULT_MODEL_FILE));
         assert_eq!(found.mmproj, tmp.path().join(DEFAULT_MMPROJ_FILE));
+    }
+
+    #[test]
+    fn quality_defaults_match_the_owner_decision() {
+        let settings = QualitySettings::default();
+        assert_eq!(settings.detail_pass, DetailPass::Auto);
+        assert_eq!(settings.detail_scales, vec![2, 3]);
+        assert_eq!(settings.detail_max_requests, 6);
+        assert_eq!(settings.detail_apply, DetailApply::All);
+        assert!(settings.quality_checks);
+        assert_eq!(settings.quality_report, QualityReportMode::Json);
+        assert_eq!(settings.detail_on_cpu, DetailOnCpu::Skip);
+        assert!(settings.validate().is_ok());
+        assert_eq!(settings.extra_scales(), vec![2, 3]);
+    }
+
+    #[test]
+    fn quality_flags_parse_all_values() {
+        assert_eq!("auto".parse::<DetailPass>().unwrap(), DetailPass::Auto);
+        assert_eq!("always".parse::<DetailPass>().unwrap(), DetailPass::Always);
+        assert_eq!("off".parse::<DetailPass>().unwrap(), DetailPass::Off);
+        assert!("sometimes".parse::<DetailPass>().is_err());
+
+        assert_eq!("all".parse::<DetailApply>().unwrap(), DetailApply::All);
+        assert_eq!("table".parse::<DetailApply>().unwrap(), DetailApply::Table);
+        assert_eq!(
+            "header".parse::<DetailApply>().unwrap(),
+            DetailApply::Header
+        );
+        assert_eq!(
+            "report".parse::<DetailApply>().unwrap(),
+            DetailApply::Report
+        );
+        assert!(!"nothing".parse::<DetailApply>().is_ok());
+
+        assert_eq!(
+            "json".parse::<QualityReportMode>().unwrap(),
+            QualityReportMode::Json
+        );
+        assert_eq!(
+            "md".parse::<QualityReportMode>().unwrap(),
+            QualityReportMode::Md
+        );
+        assert_eq!(
+            "all".parse::<QualityReportMode>().unwrap(),
+            QualityReportMode::All
+        );
+        assert_eq!(
+            "off".parse::<QualityReportMode>().unwrap(),
+            QualityReportMode::Off
+        );
+
+        assert_eq!("skip".parse::<DetailOnCpu>().unwrap(), DetailOnCpu::Skip);
+        assert_eq!("allow".parse::<DetailOnCpu>().unwrap(), DetailOnCpu::Allow);
+    }
+
+    #[test]
+    fn quality_modes_expose_their_effect() {
+        assert!(DetailPass::Auto.enabled());
+        assert!(!DetailPass::Off.enabled());
+        assert!(DetailApply::All.applies_table() && DetailApply::All.applies_header());
+        assert!(DetailApply::Table.applies_table() && !DetailApply::Table.applies_header());
+        assert!(!DetailApply::Report.applies_table());
+        assert!(QualityReportMode::Json.writes_json());
+        assert!(!QualityReportMode::Json.writes_markdown());
+        assert!(QualityReportMode::All.writes_json() && QualityReportMode::All.writes_markdown());
+        assert!(QualityReportMode::Md.writes_markdown() && !QualityReportMode::Md.writes_json());
+        assert!(!QualityReportMode::Off.enabled());
+    }
+
+    #[test]
+    fn detail_scales_parse_commas_spaces_and_reject_bad_values() {
+        assert_eq!(parse_detail_scales("2,3").unwrap(), vec![2, 3]);
+        assert_eq!(parse_detail_scales("3 2 3").unwrap(), vec![3, 2]);
+        assert_eq!(parse_detail_scales("1").unwrap(), vec![1]);
+        assert!(parse_detail_scales("").is_err());
+        assert!(parse_detail_scales("0,2").is_err());
+        assert!(parse_detail_scales("9").is_err());
+        assert!(parse_detail_scales("two").is_err());
+
+        let mut settings = QualitySettings {
+            detail_scales: vec![1],
+            ..QualitySettings::default()
+        };
+        assert!(settings.extra_scales().is_empty());
+        settings.detail_scales = vec![2, 2, 3];
+        assert_eq!(settings.extra_scales(), vec![2, 3]);
     }
 
     #[test]

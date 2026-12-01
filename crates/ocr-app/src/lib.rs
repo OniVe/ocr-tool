@@ -4,6 +4,7 @@
 pub mod doctor;
 pub mod download;
 pub mod job;
+pub mod quality;
 pub mod runtime;
 pub mod setup;
 
@@ -15,6 +16,10 @@ pub use job::{preflight, run_job, JobOptions, JobReport, PreparedJob};
 /// Speed-profile constants shared by the CLI and GUI.
 pub use ocr_engine::{
     DEFAULT_IMAGE_MAX_TOKENS, DEFAULT_PARALLEL_PAGES, FAST_IMAGE_MAX_TOKENS, MAX_PARALLEL_PAGES,
+};
+pub use quality::{
+    analyze_first_pass, detail_skip_reason, page_inputs, report_file_name, summary_line,
+    DocumentQuality, PageQuality, PageQualityInput, TableReplacement,
 };
 pub use runtime::{
     download_runtime, runtime_assets, runtime_assets_for, runtime_download_mb, verify_runtime,

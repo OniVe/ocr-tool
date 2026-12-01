@@ -29,6 +29,7 @@ pdfium-render = "0.9"
 ureq = { version = "2", features = ["json", "native-certs"] }
 ammonia = "4"
 htmd = "0.6"
+regex = "1"
 base64 = "0.22"
 sha2 = "0.10"
 hex = "0.4"

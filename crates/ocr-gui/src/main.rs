@@ -30,8 +30,9 @@ use ocr_app::setup::{
 };
 use ocr_app::{download_models_cancellable, run_job, JobOptions, JobReport};
 use ocr_core::{
-    default_runtime_dir, resolve_model_dir, BlockExtraction, Device, LogLevel, OutputFormat,
-    ProgressEvent, Rotation, MODEL_ENV,
+    default_runtime_dir, parse_detail_scales, resolve_model_dir, BlockExtraction, DetailApply,
+    DetailOnCpu, DetailPass, Device, LogLevel, OutputFormat, ProgressEvent, QualityReportMode,
+    QualitySettings, Rotation, MODEL_ENV,
 };
 use ocr_engine::{
     server_tuning, EngineConfig, OcrServer, DEFAULT_IMAGE_MAX_TOKENS, DEFAULT_MAX_TOKENS,
@@ -297,6 +298,19 @@ struct OcrApp {
     image_max_tokens: u32,
     /// PDF pages recognized at the same time (1 or 2).
     parallel_pages: u32,
+    /// Detail-pass master switch (off disables the extra OCR requests).
+    detail_pass: DetailPass,
+    /// Whether a high/medium fused table may replace the recognized one.
+    detail_apply_table: bool,
+    /// Whether unambiguous header fields may be replaced in Text blocks.
+    detail_apply_header: bool,
+    quality_checks: bool,
+    quality_report: QualityReportMode,
+    /// Advanced: DPI multipliers as a comma-separated string (`2,3`).
+    detail_scales: String,
+    detail_max_requests: u32,
+    /// CPU detail-pass permission (`false` keeps the default skip).
+    detail_on_cpu_allowed: bool,
     /// Keep llama-server loaded between jobs (preferences toggle, default on).
     preload_model: bool,
     timeout_secs: u64,
@@ -475,6 +489,20 @@ impl OcrApp {
         let rotation = prefs.rotation();
         let image_max_tokens = prefs.image_max_tokens(DEFAULT_IMAGE_MAX_TOKENS);
         let parallel_pages = prefs.parallel_pages();
+        let quality = prefs.quality_settings();
+        let detail_pass = quality.detail_pass;
+        let detail_apply_table = quality.detail_apply.applies_table();
+        let detail_apply_header = quality.detail_apply.applies_header();
+        let quality_checks = quality.quality_checks;
+        let quality_report = quality.quality_report;
+        let detail_scales = quality
+            .detail_scales
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let detail_max_requests = quality.detail_max_requests;
+        let detail_on_cpu_allowed = quality.detail_on_cpu == DetailOnCpu::Allow;
         let preload_model = prefs.preload_model;
         // The screenshot harness and simulated states must stay cheap: no
         // sidecar, no model load, no VRAM use while taking a picture.
@@ -510,6 +538,14 @@ impl OcrApp {
             max_tokens,
             image_max_tokens,
             parallel_pages,
+            detail_pass,
+            detail_apply_table,
+            detail_apply_header,
+            quality_checks,
+            quality_report,
+            detail_scales,
+            detail_max_requests,
+            detail_on_cpu_allowed,
             preload_model,
             timeout_secs,
             lang,
@@ -1045,6 +1081,30 @@ impl OcrApp {
         }
     }
 
+    /// Resolve the GUI quality section into the shared job settings. Invalid
+    /// advanced scales fall back to `2,3` instead of blocking recognition.
+    fn quality_settings(&self) -> QualitySettings {
+        let detail_apply = match (self.detail_apply_table, self.detail_apply_header) {
+            (true, true) => DetailApply::All,
+            (true, false) => DetailApply::Table,
+            (false, true) => DetailApply::Header,
+            (false, false) => DetailApply::Report,
+        };
+        QualitySettings {
+            detail_pass: self.detail_pass,
+            detail_scales: parse_detail_scales(&self.detail_scales).unwrap_or_else(|_| vec![2, 3]),
+            detail_max_requests: self.detail_max_requests.min(64),
+            detail_apply,
+            quality_checks: self.quality_checks,
+            quality_report: self.quality_report,
+            detail_on_cpu: if self.detail_on_cpu_allowed {
+                DetailOnCpu::Allow
+            } else {
+                DetailOnCpu::Skip
+            },
+        }
+    }
+
     fn start(&mut self) {
         if self.running || self.downloading || self.runtime_downloading || self.inputs.is_empty() {
             return;
@@ -1087,6 +1147,7 @@ impl OcrApp {
             parallel_pages: self.parallel_pages,
             request_timeout_secs: self.timeout_secs,
             extract_blocks: self.extract_blocks,
+            quality: self.quality_settings(),
             preloaded_server: self.preloaded.clone(),
         };
 

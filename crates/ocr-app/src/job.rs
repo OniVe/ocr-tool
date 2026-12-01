@@ -12,7 +12,7 @@ use ocr_core::{
     parse_layout_blocks, parse_page_selection, render_html_document, render_markdown_document,
     resolve_model_dir, sanitize_label, stem_of, table_to_csv, validate_page_spec, BlockExtraction,
     ChandraAssets, ChandraChunk, ChandraDocument, ChandraPage, DocumentMeta, JobMeta, ModelPaths,
-    OutputAllocator, OutputFormat, ProgressEvent, Rotation, MODEL_ENV,
+    OutputAllocator, OutputFormat, ProgressEvent, QualitySettings, Rotation, MODEL_ENV,
 };
 use ocr_engine::{
     inspect_candidates, EngineConfig, OcrServer, DEFAULT_IMAGE_MAX_TOKENS, DEFAULT_PARALLEL_PAGES,
@@ -24,6 +24,7 @@ use walkdir::WalkDir;
 
 use crate::device_name;
 use crate::download::check_model_sizes;
+use crate::quality::{analyze_first_pass, report_file_name, summary_line, PageQualityInput};
 
 #[derive(Clone)]
 pub struct JobOptions {
@@ -53,6 +54,8 @@ pub struct JobOptions {
     pub request_timeout_secs: u64,
     /// Write per-block crops and typed files (`none`/`images`/`all`).
     pub extract_blocks: BlockExtraction,
+    /// Quality checks, detail-pass and quality-report settings.
+    pub quality: QualitySettings,
     /// A llama-server started in advance by the GUI. When it is still alive it
     /// is reused for this job and is not killed when the job finishes. CLI jobs
     /// never set this field (`None` keeps the one-server-per-job behaviour).
@@ -91,6 +94,7 @@ impl Default for JobOptions {
             parallel_pages: DEFAULT_PARALLEL_PAGES,
             request_timeout_secs: 600,
             extract_blocks: BlockExtraction::None,
+            quality: QualitySettings::default(),
             preloaded_server: None,
         }
     }
@@ -162,6 +166,10 @@ pub fn preflight(options: &JobOptions) -> Result<PreparedJob> {
         // failure (exit code 3).
         validate_page_spec(spec).context("invalid --pages")?;
     }
+    options
+        .quality
+        .validate()
+        .map_err(|error| anyhow!("invalid quality settings: {error}"))?;
 
     let mut files = Vec::new();
     let mut unsupported = Vec::new();
@@ -479,6 +487,7 @@ pub fn run_job(
                     format: options.format.to_string(),
                     images: Vec::new(),
                     assets: Vec::new(),
+                    quality: None,
                     generated_at: now_rfc3339(),
                 });
             }
@@ -781,6 +790,53 @@ fn process_document(
     if pages_ok > 0 {
         let stem = allocator.allocate(&stem_of(file));
         let title = stem.clone();
+        let base_scale = if is_pdf(file) { options.dpi } else { 1 };
+        let quality_inputs: Vec<PageQualityInput> = pages
+            .iter()
+            .map(|page| PageQualityInput {
+                page_number: page.page_number.unwrap_or(1),
+                width: page.width,
+                height: page.height,
+                blocks: parse_layout_blocks(&page.html, page.width, page.height),
+            })
+            .collect();
+        let quality = analyze_first_pass(&path_text, &quality_inputs, &options.quality, base_scale);
+        if options.quality.detail_pass.enabled() {
+            events(ProgressEvent::Log {
+                level: ocr_core::LogLevel::Info,
+                message: format!(
+                    "{path_text}: detail pass: checks only (multi-scale pass pending)"
+                ),
+            });
+        }
+        if options.quality.quality_checks {
+            events(ProgressEvent::Log {
+                level: ocr_core::LogLevel::Info,
+                message: format!("{path_text}: {}", summary_line(&quality.report)),
+            });
+            for warning in quality.report.warnings.iter().take(10) {
+                events(ProgressEvent::Log {
+                    level: ocr_core::LogLevel::Warning,
+                    message: format!("{path_text}: {warning}"),
+                });
+            }
+        }
+        let report_name = report_file_name(&stem);
+        let report_path = format!("{stem}_quality.json");
+        let report_written = if options.quality.quality_report.writes_json() {
+            let path = prepared.output_dir.join(&report_path);
+            write_json(&path, &quality.report)
+                .with_context(|| format!("cannot write {}", path.display()))?;
+            produced_outputs.push(path.display().to_string());
+            true
+        } else {
+            false
+        };
+        let quality_summary = quality.report.summary(if report_written {
+            Some(report_name)
+        } else {
+            None
+        });
         let legacy_pages: Vec<(Option<u32>, String)> = pages
             .iter()
             .map(|page| (page.page_number, page.html.clone()))
@@ -813,24 +869,33 @@ fn process_document(
         };
 
         if options.format.writes_markdown() {
-            let markdown = match &output {
+            let mut markdown = match &output {
                 Some(output) if options.extract_blocks.writes_files() => {
                     render_markdown_with_blocks(&title, &output.pages, options.extract_blocks)
                 }
                 _ => render_markdown_document(&title, &legacy_pages),
             };
+            if options.quality.quality_report.writes_markdown() {
+                if !markdown.ends_with('\n') {
+                    markdown.push('\n');
+                }
+                markdown.push_str(&quality.report.to_markdown());
+            }
             let path = prepared.output_dir.join(format!("{stem}.md"));
             std::fs::write(&path, markdown.as_bytes())
                 .with_context(|| format!("cannot write {}", path.display()))?;
             produced_outputs.push(path.display().to_string());
         }
         if options.format.writes_html() {
-            let html = match &output {
+            let mut html = match &output {
                 Some(output) if options.extract_blocks.writes_files() => {
                     render_html_with_blocks(&title, &output.pages, options.extract_blocks)
                 }
                 _ => render_html_document(&title, &legacy_pages),
             };
+            if options.quality.quality_report.writes_markdown() {
+                html = crate::quality::append_html_section(&html, &quality.report.to_html());
+            }
             let path = prepared.output_dir.join(format!("{stem}.html"));
             std::fs::write(&path, html.as_bytes())
                 .with_context(|| format!("cannot write {}", path.display()))?;
@@ -869,6 +934,7 @@ fn process_document(
                 .cloned()
                 .collect(),
             assets: extracted_assets,
+            quality: Some(quality_summary),
             generated_at: now_rfc3339(),
         };
         let meta_path = prepared.output_dir.join(format!("{stem}_meta.json"));
@@ -907,6 +973,7 @@ fn process_document(
         format: options.format.to_string(),
         images: Vec::new(),
         assets: Vec::new(),
+        quality: None,
         generated_at: now_rfc3339(),
     })
 }
@@ -2636,6 +2703,7 @@ mod tests {
             format: "md".to_string(),
             images: Vec::new(),
             assets: Vec::new(),
+            quality: None,
             generated_at: now_rfc3339(),
         }
     }

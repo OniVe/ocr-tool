@@ -11,7 +11,10 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use ocr_core::{BlockExtraction, Rotation};
+use ocr_core::{
+    BlockExtraction, DetailApply, DetailOnCpu, DetailPass, QualityReportMode, QualitySettings,
+    Rotation,
+};
 use ocr_engine::{FAST_IMAGE_MAX_TOKENS, MAX_PARALLEL_PAGES};
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +83,28 @@ pub struct GuiPrefs {
     /// Advanced request timeout; zero means "not stored yet" (use the default).
     #[serde(default)]
     pub timeout_secs: u64,
+    /// Detail pass master switch: `auto` (default), `always` or `off`.
+    #[serde(default)]
+    pub detail_pass: Option<String>,
+    /// Which content the detail pass may replace: `all` (default), `table`,
+    /// `header` or `report`.
+    #[serde(default)]
+    pub detail_apply: Option<String>,
+    /// INN/KPP and arithmetic checks (`true` when missing).
+    #[serde(default)]
+    pub quality_checks: Option<bool>,
+    /// `json` (default), `md`, `all` or `off`.
+    #[serde(default)]
+    pub quality_report: Option<String>,
+    /// Detail-pass DPI multipliers; missing means `[2, 3]`.
+    #[serde(default)]
+    pub detail_scales: Option<Vec<u32>>,
+    /// Extra requests per page; missing means 6.
+    #[serde(default)]
+    pub detail_max_requests: Option<u32>,
+    /// `skip` (default) or `allow`.
+    #[serde(default)]
+    pub detail_on_cpu: Option<String>,
 }
 
 fn default_preload_model() -> bool {
@@ -110,6 +135,13 @@ impl Default for GuiPrefs {
             max_pixels: 0,
             max_tokens: 0,
             timeout_secs: 0,
+            detail_pass: None,
+            detail_apply: None,
+            quality_checks: None,
+            quality_report: None,
+            detail_scales: None,
+            detail_max_requests: None,
+            detail_on_cpu: None,
         }
     }
 }
@@ -187,6 +219,78 @@ impl GuiPrefs {
             default
         } else {
             self.timeout_secs
+        }
+    }
+
+    /// Detail-pass master switch; a missing/unknown value means `auto`.
+    pub fn detail_pass(&self) -> DetailPass {
+        self.detail_pass
+            .as_deref()
+            .and_then(|value| value.parse::<DetailPass>().ok())
+            .unwrap_or(DetailPass::Auto)
+    }
+
+    /// Detail replacement scope; a missing/unknown value means `all`.
+    pub fn detail_apply(&self) -> DetailApply {
+        self.detail_apply
+            .as_deref()
+            .and_then(|value| value.parse::<DetailApply>().ok())
+            .unwrap_or(DetailApply::All)
+    }
+
+    /// Quality report mode; a missing/unknown value means JSON.
+    pub fn quality_report_mode(&self) -> QualityReportMode {
+        self.quality_report
+            .as_deref()
+            .and_then(|value| value.parse::<QualityReportMode>().ok())
+            .unwrap_or(QualityReportMode::Json)
+    }
+
+    /// CPU detail-pass policy; a missing/unknown value means skip.
+    pub fn detail_on_cpu(&self) -> DetailOnCpu {
+        self.detail_on_cpu
+            .as_deref()
+            .and_then(|value| value.parse::<DetailOnCpu>().ok())
+            .unwrap_or(DetailOnCpu::Skip)
+    }
+
+    /// Detail scales, filtered to the supported range; a missing/invalid list
+    /// means the default `[2, 3]`.
+    pub fn detail_scales(&self) -> Vec<u32> {
+        match &self.detail_scales {
+            Some(scales) if !scales.is_empty() => {
+                let mut filtered: Vec<u32> = scales
+                    .iter()
+                    .copied()
+                    .filter(|scale| (1..=8).contains(scale))
+                    .collect();
+                filtered.sort_unstable();
+                filtered.dedup();
+                if filtered.is_empty() {
+                    vec![2, 3]
+                } else {
+                    filtered
+                }
+            }
+            _ => vec![2, 3],
+        }
+    }
+
+    /// Extra detail requests per page; missing means 6, capped at 64.
+    pub fn detail_max_requests(&self) -> u32 {
+        self.detail_max_requests.unwrap_or(6).min(64)
+    }
+
+    /// Resolve every quality/detail setting stored in the prefs file.
+    pub fn quality_settings(&self) -> QualitySettings {
+        QualitySettings {
+            detail_pass: self.detail_pass(),
+            detail_scales: self.detail_scales(),
+            detail_max_requests: self.detail_max_requests(),
+            detail_apply: self.detail_apply(),
+            quality_checks: self.quality_checks.unwrap_or(true),
+            quality_report: self.quality_report_mode(),
+            detail_on_cpu: self.detail_on_cpu(),
         }
     }
 }
@@ -283,6 +387,13 @@ mod tests {
             max_pixels: 200_000_000,
             max_tokens: 8192,
             timeout_secs: 900,
+            detail_pass: Some("always".to_string()),
+            detail_apply: Some("header".to_string()),
+            quality_checks: Some(false),
+            quality_report: Some("all".to_string()),
+            detail_scales: Some(vec![2, 4]),
+            detail_max_requests: Some(4),
+            detail_on_cpu: Some("allow".to_string()),
         };
         save_to(&path, &prefs).unwrap();
         assert_eq!(load_from(&path), prefs);
@@ -508,6 +619,64 @@ mod tests {
             ..GuiPrefs::default()
         };
         assert_eq!(zero.parallel_pages(), 1);
+    }
+
+    #[test]
+    fn quality_prefs_default_to_everything_on() {
+        let prefs = GuiPrefs::default();
+        let quality = prefs.quality_settings();
+        assert_eq!(quality.detail_pass, DetailPass::Auto);
+        assert_eq!(quality.detail_scales, vec![2, 3]);
+        assert_eq!(quality.detail_max_requests, 6);
+        assert_eq!(quality.detail_apply, DetailApply::All);
+        assert!(quality.quality_checks);
+        assert_eq!(quality.quality_report, QualityReportMode::Json);
+        assert_eq!(quality.detail_on_cpu, DetailOnCpu::Skip);
+    }
+
+    #[test]
+    fn quality_prefs_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui-prefs.json");
+        let prefs = GuiPrefs {
+            detail_pass: Some("always".to_string()),
+            detail_apply: Some("header".to_string()),
+            quality_checks: Some(false),
+            quality_report: Some("off".to_string()),
+            detail_scales: Some(vec![2, 4]),
+            detail_max_requests: Some(3),
+            detail_on_cpu: Some("allow".to_string()),
+            ..GuiPrefs::default()
+        };
+        save_to(&path, &prefs).unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(loaded, prefs);
+        assert_eq!(loaded.detail_pass(), DetailPass::Always);
+        assert_eq!(loaded.detail_apply(), DetailApply::Header);
+        assert!(!loaded.quality_checks.unwrap_or(true));
+        assert_eq!(loaded.quality_report_mode(), QualityReportMode::Off);
+        assert_eq!(loaded.detail_scales(), vec![2, 4]);
+        assert_eq!(loaded.detail_max_requests(), 3);
+        assert_eq!(loaded.detail_on_cpu(), DetailOnCpu::Allow);
+    }
+
+    #[test]
+    fn broken_quality_prefs_fall_back_to_safe_defaults() {
+        let prefs = GuiPrefs {
+            detail_pass: Some("sometimes".to_string()),
+            detail_apply: Some("everything".to_string()),
+            quality_report: Some("pdf".to_string()),
+            detail_on_cpu: Some("always".to_string()),
+            detail_scales: Some(vec![0, 9]),
+            detail_max_requests: Some(999),
+            ..GuiPrefs::default()
+        };
+        assert_eq!(prefs.detail_pass(), DetailPass::Auto);
+        assert_eq!(prefs.detail_apply(), DetailApply::All);
+        assert_eq!(prefs.quality_report_mode(), QualityReportMode::Json);
+        assert_eq!(prefs.detail_on_cpu(), DetailOnCpu::Skip);
+        assert_eq!(prefs.detail_scales(), vec![2, 3]);
+        assert_eq!(prefs.detail_max_requests(), 64);
     }
 
     #[test]

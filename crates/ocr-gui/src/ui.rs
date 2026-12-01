@@ -16,7 +16,9 @@ use egui::{
 
 use ocr_app::runtime::runtime_download_mb;
 use ocr_app::setup::ModelStatus;
-use ocr_core::{BlockExtraction, Device, OutputFormat, Rotation};
+use ocr_core::{
+    BlockExtraction, DetailOnCpu, DetailPass, Device, OutputFormat, QualityReportMode, Rotation,
+};
 use ocr_engine::{DEFAULT_IMAGE_MAX_TOKENS, FAST_IMAGE_MAX_TOKENS};
 
 use crate::i18n::{self, Lang};
@@ -137,6 +139,53 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
         "СКОРОСТЬ" => ("SPEED", "速度"),
         "КАЧЕСТВО" => ("QUALITY", "质量"),
         "БЫСТРО" => ("FAST", "快速"),
+        "ДЕТАЛЬНАЯ ПРОВЕРКА ТАБЛИЦ И РЕКВИЗИТОВ" => (
+            "DETAILED TABLE AND DETAILS CHECK",
+            "表格与要件详细检查",
+        ),
+        "Выключение мастера не сбрасывает подпункты, но detail-pass не запускается." => (
+            "Turning the master switch off keeps the sub-options but does not run the detail pass.",
+            "关闭主开关不会重置子选项，但不会运行详细检查。",
+        ),
+        "Заменять таблицу" => ("Replace the table", "替换表格"),
+        "Заменять таблицу в результате, если слияние дало high/medium." => (
+            "Replace the table in the result when fusion returns high/medium confidence.",
+            "当融合结果为 high/medium 时替换结果中的表格。",
+        ),
+        "Заменять шапку" => ("Replace header fields", "替换表头字段"),
+        "Заменять только однозначно сопоставленные ИНН/КПП, даты и названия." => (
+            "Replace only unambiguously matched INN/KPP, dates and names.",
+            "仅替换可明确匹配的 INN/KPP、日期和名称。",
+        ),
+        "Проверять ИНН/КПП и суммы" => ("Check INN/KPP and totals", "检查 INN/KPP 与合计"),
+        "Контрольная сумма ИНН/КПП и арифметика строк/итогов; значения не подгоняются." => (
+            "INN/KPP checksum and row/total arithmetic; values are never fudged.",
+            "INN/KPP 校验和以及行/合计算术；不会篡改数值。",
+        ),
+        "Писать отчёт" => ("Write the report", "写入报告"),
+        "Файл <stem>_quality.json рядом с результатом и краткий статус в _meta.json." => (
+            "A <stem>_quality.json file next to the result and a short status in _meta.json.",
+            "在结果旁写入 <stem>_quality.json，并在 _meta.json 中写入简短状态。",
+        ),
+        "Масштабы" => ("Scales", "缩放"),
+        "Множители DPI через запятую, например 2,3. Значение 1 — только первый проход." => (
+            "DPI multipliers separated by commas, e.g. 2,3. A value of 1 is the first pass only.",
+            "用逗号分隔的 DPI 倍数，例如 2,3。值为 1 表示仅第一次识别。",
+        ),
+        "Лимит доп. запросов" => ("Extra request limit", "额外请求上限"),
+        "Максимум дополнительных запросов на страницу (по умолчанию 6)." => (
+            "Maximum extra requests per page (6 by default).",
+            "每页最大额外请求数（默认 6）。",
+        ),
+        "Detail-pass на CPU по умолчанию пропускается: страница может занять часы." => (
+            "The detail pass is skipped on CPU by default: a page can take hours.",
+            "默认在 CPU 上跳过详细检查：单页可能耗时数小时。",
+        ),
+        "Разрешить на CPU" => ("Allow on CPU", "允许在 CPU 上运行"),
+        "Включайте только если готовы ждать; на CPU это очень медленно." => (
+            "Enable only if you are prepared to wait; this is very slow on a CPU.",
+            "仅在愿意等待时启用；在 CPU 上非常慢。",
+        ),
         "ПРЕДЗАГРУЗКА МОДЕЛИ" => ("MODEL PRELOAD", "模型预加载"),
         "Держать модель в памяти между запусками." => (
             "Keep the model in memory between runs.",
@@ -3234,6 +3283,133 @@ fn advanced_grid(app: &mut OcrApp, ui: &mut egui::Ui) {
             }
             ui.end_row();
 
+            ui.label(mono_text(tr(app.lang, "КАЧЕСТВО"), 10.0, MUTED));
+            ui.vertical(|ui| {
+                let mut detail_enabled = app.detail_pass != DetailPass::Off;
+                if check_row(
+                    ui,
+                    &mut detail_enabled,
+                    tr(
+                        app.lang,
+                        "ДЕТАЛЬНАЯ ПРОВЕРКА ТАБЛИЦ И РЕКВИЗИТОВ",
+                    ),
+                    tr(
+                        app.lang,
+                        "Выключение мастера не сбрасывает подпункты, но detail-pass не запускается.",
+                    ),
+                ) {
+                    app.detail_pass = if detail_enabled {
+                        DetailPass::Auto
+                    } else {
+                        DetailPass::Off
+                    };
+                    app.save_prefs();
+                }
+                if check_row(
+                    ui,
+                    &mut app.detail_apply_table,
+                    tr(app.lang, "Заменять таблицу"),
+                    tr(
+                        app.lang,
+                        "Заменять таблицу в результате, если слияние дало high/medium.",
+                    ),
+                ) {
+                    app.save_prefs();
+                }
+                if check_row(
+                    ui,
+                    &mut app.detail_apply_header,
+                    tr(app.lang, "Заменять шапку"),
+                    tr(
+                        app.lang,
+                        "Заменять только однозначно сопоставленные ИНН/КПП, даты и названия.",
+                    ),
+                ) {
+                    app.save_prefs();
+                }
+                if check_row(
+                    ui,
+                    &mut app.quality_checks,
+                    tr(app.lang, "Проверять ИНН/КПП и суммы"),
+                    tr(
+                        app.lang,
+                        "Контрольная сумма ИНН/КПП и арифметика строк/итогов; значения не подгоняются.",
+                    ),
+                ) {
+                    app.save_prefs();
+                }
+                let mut write_report = app.quality_report != QualityReportMode::Off;
+                if check_row(
+                    ui,
+                    &mut write_report,
+                    tr(app.lang, "Писать отчёт"),
+                    tr(
+                        app.lang,
+                        "Файл <stem>_quality.json рядом с результатом и краткий статус в _meta.json.",
+                    ),
+                ) {
+                    app.quality_report = if write_report {
+                        QualityReportMode::Json
+                    } else {
+                        QualityReportMode::Off
+                    };
+                    app.save_prefs();
+                }
+                ui.horizontal(|ui| {
+                    ui.label(mono_text(tr(app.lang, "Масштабы"), 9.5, MUTED));
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut app.detail_scales)
+                                .desired_width(72.0),
+                        )
+                        .on_hover_text(tr(
+                            app.lang,
+                            "Множители DPI через запятую, например 2,3. Значение 1 — только первый проход.",
+                        ))
+                        .changed()
+                    {
+                        app.save_prefs();
+                    }
+                    ui.label(mono_text(tr(app.lang, "Лимит доп. запросов"), 9.5, MUTED));
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut app.detail_max_requests)
+                                .range(0..=64)
+                                .speed(1.0),
+                        )
+                        .on_hover_text(tr(
+                            app.lang,
+                            "Максимум дополнительных запросов на страницу (по умолчанию 6).",
+                        ))
+                        .changed()
+                    {
+                        app.save_prefs();
+                    }
+                });
+                if app.is_cpu_mode() {
+                    note(
+                        ui,
+                        tr(
+                            app.lang,
+                            "Detail-pass на CPU по умолчанию пропускается: страница может занять часы.",
+                        ),
+                        false,
+                    );
+                    if check_row(
+                        ui,
+                        &mut app.detail_on_cpu_allowed,
+                        tr(app.lang, "Разрешить на CPU"),
+                        tr(
+                            app.lang,
+                            "Включайте только если готовы ждать; на CPU это очень медленно.",
+                        ),
+                    ) {
+                        app.save_prefs();
+                    }
+                }
+            });
+            ui.end_row();
+
             ui.label(mono_text(tr(app.lang, "ОРИЕНТАЦИЯ"), 10.0, MUTED))
                 .on_hover_text(tr(
                     app.lang,
@@ -4149,6 +4325,17 @@ impl OcrApp {
             max_pixels: self.max_pixels,
             max_tokens: self.max_tokens,
             timeout_secs: self.timeout_secs,
+            detail_pass: Some(self.detail_pass.as_str().to_string()),
+            detail_apply: Some(self.quality_settings().detail_apply.as_str().to_string()),
+            quality_checks: Some(self.quality_checks),
+            quality_report: Some(self.quality_report.as_str().to_string()),
+            detail_scales: Some(self.quality_settings().detail_scales),
+            detail_max_requests: Some(self.detail_max_requests),
+            detail_on_cpu: Some(if self.detail_on_cpu_allowed {
+                DetailOnCpu::Allow.as_str().to_string()
+            } else {
+                DetailOnCpu::Skip.as_str().to_string()
+            }),
         });
     }
 }
