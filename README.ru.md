@@ -296,6 +296,10 @@ ocr-tool ocr <inputs...> -o <dir>
     [--recursive] [--json]
     [--max-pixels N] [--max-tokens N] [--timeout SECONDS]
     [--fast | --image-max-tokens N] [--parallel-pages 1|2]
+    [--detail-pass auto|always|off] [--detail-scales 2,3]
+    [--detail-max-requests 6] [--detail-apply all|table|header|report]
+    [--quality-checks on|off] [--quality-report json|md|all|off]
+    [--detail-on-cpu skip|allow]
 
 ocr-tool doctor [--model-dir PATH] [--llama-dir PATH] [--json]
 ocr-tool models download [--dir PATH] [--force]
@@ -317,6 +321,16 @@ ocr-tool gui
   `none` — как отрендерено. Ручные значения отключают автоопределение; авто не
   угадывает 180°, поэтому для перевёрнутой страницы нужно `180`. Применённый
   поворот пишется в лог по страницам.
+- `--detail-pass auto` (по умолчанию) добавляет проход по регионам таблицы и
+  шапки в нескольких масштабах; `off` не делает дополнительных запросов.
+  `--detail-scales 2,3` задаёт множители DPI (не выше 600), `--detail-max-requests
+  6` ограничивает дополнительные запросы на страницу, а `--detail-apply
+  all|table|header|report` решает, что можно заменить при уверенности
+  high/medium: таблицу, шапку, всё или ничего. `--quality-checks on|off`
+  включает проверки ИНН/КПП и арифметики; `--quality-report json|md|all|off`
+  выбирает `<stem>_quality.json` и/или блок «ПРОВЕРКИ» в Markdown/HTML. На CPU
+  detail-pass по умолчанию пропускается; `--detail-on-cpu allow` включает его
+  явно.
 - Прогресс — в **stderr**, итог или JSON-отчёт — в **stdout**. Если выбрана
   часть страниц, печатается `page 9/11 (selected 1/3)`, а не `page 9/3`.
 - Коды выхода: `0` успех, `2` ошибка аргументов/конфигурации (нет входа, модели,
@@ -383,6 +397,19 @@ HTML очищается ammonia, содержит `<meta charset="utf-8">` и `l
   `Blank-Page` пропускается.
 - `assets` перечисляет только реально созданные файлы относительно JSON.
   Невалидный/крошечный bbox оставляет chunk в JSON, но PNG не создаётся.
+
+### Отчёт о качестве
+
+Для каждого успешного документа может писаться `<stem>_quality.json`
+(`schema: "ocr-quality/v1"`): найденные поля шапки с кандидатами, уверенностью и
+проверкой контрольной суммы; кандидаты таблицы; проверки ИНН/КПП, дат и сумм;
+масштабы, регионы и число запросов detail-pass; предупреждения. В
+`<stem>_meta.json` добавляется краткий блок `quality`:
+`{"status":"pass|warn|fail","warnings":0,"report":"…_quality.json"}`.
+Значение с низкой уверенностью не заменяется: остаётся оригинал, а причина
+пишется в отчёт. `--quality-report off` отключает файл, `md`/`all` добавляют
+блок «ПРОВЕРКИ» в Markdown/HTML, а `--quality-checks off` оставляет detail-pass,
+но отключает проверки.
 
 `--extract-blocks` управляет файлами блоков (по умолчанию `none`):
 

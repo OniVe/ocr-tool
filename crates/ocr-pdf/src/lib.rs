@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{anyhow, bail, Context, Result};
 use image::codecs::jpeg::JpegEncoder;
+use image::RgbImage;
 use ocr_core::Rotation;
 use pdfium_render::prelude::*;
 
@@ -161,6 +162,31 @@ impl PdfRenderer {
             cancelled,
         })
     }
+
+    /// Render one page to RGB for the detail-pass crops. The same concrete
+    /// rotation as the first pass is applied; `Rotation::Auto` would re-detect
+    /// and could produce a different orientation.
+    pub fn render_page_image(
+        &self,
+        path: &Path,
+        index: usize,
+        options: &RenderOptions,
+    ) -> Result<(RgbImage, Rotation)> {
+        let document = self
+            .pdfium
+            .load_pdf_from_file(path, options.password.as_deref())
+            .with_context(|| format!("cannot open PDF {}", path.display()))?;
+        let page_count = document.pages().len() as usize;
+        if index >= page_count {
+            bail!(
+                "page {} is out of range for {} ({} pages)",
+                index + 1,
+                path.display(),
+                page_count
+            );
+        }
+        render_page_rgb(&document, index as i32, options)
+    }
 }
 
 fn render_one(
@@ -168,6 +194,27 @@ fn render_one(
     index: i32,
     options: &RenderOptions,
 ) -> Result<RenderedPage> {
+    let (image, rotation) = render_page_rgb(document, index, options)?;
+    let mut jpeg = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 90);
+    encoder
+        .encode_image(&image)
+        .with_context(|| format!("cannot encode page {} as JPEG", index + 1))?;
+
+    Ok(RenderedPage {
+        index: index as u32,
+        width: image.width(),
+        height: image.height(),
+        rotation,
+        jpeg,
+    })
+}
+
+fn render_page_rgb(
+    document: &PdfDocument<'_>,
+    index: i32,
+    options: &RenderOptions,
+) -> Result<(RgbImage, Rotation)> {
     let page = document
         .pages()
         .get(index)
@@ -199,21 +246,7 @@ fn render_one(
         .as_image()
         .with_context(|| format!("cannot convert page {} bitmap", index + 1))?
         .to_rgb8();
-    let (image, rotation) = orient_image(image, options.rotation);
-
-    let mut jpeg = Vec::new();
-    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 90);
-    encoder
-        .encode_image(&image)
-        .with_context(|| format!("cannot encode page {} as JPEG", index + 1))?;
-
-    Ok(RenderedPage {
-        index: index as u32,
-        width: image.width(),
-        height: image.height(),
-        rotation,
-        jpeg,
-    })
+    Ok(orient_image(image, options.rotation))
 }
 
 /// Names used by PDFium on each platform.

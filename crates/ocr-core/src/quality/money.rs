@@ -18,6 +18,40 @@ pub fn parse_money_kopecks(raw: &str) -> Option<i64> {
     parse_decimal(&cleaned, 2).map(|value| value as i64)
 }
 
+/// Parse a price with up to four decimal places into ten-thousandths of a
+/// ruble. Invoice unit prices are often printed with 4 decimals while the line
+/// total is rounded to kopecks.
+pub fn parse_price_ten_thousandths(raw: &str) -> Option<i64> {
+    let cleaned = clean_number(raw, true)?;
+    if cleaned.is_empty() {
+        return None;
+    }
+    parse_decimal(&cleaned, 4).map(|value| value as i64)
+}
+
+/// Parse a quantity with up to four decimal places into ten-thousandths.
+pub fn parse_quantity_ten_thousandths(raw: &str) -> Option<i64> {
+    let cleaned = clean_number(raw, false)?;
+    if cleaned.is_empty() {
+        return None;
+    }
+    parse_decimal(&cleaned, 4).map(|value| value as i64)
+}
+
+/// True when the printed value has more than two digits after its decimal
+/// separator (a 4-decimal unit price, not a money total).
+pub fn has_more_than_two_decimals(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Some(index) = trimmed.rfind([',', '.']) else {
+        return false;
+    };
+    trimmed[index + 1..]
+        .chars()
+        .filter(|ch| ch.is_ascii_digit())
+        .count()
+        > 2
+}
+
 /// Parse a quantity into thousandths (`1,000` → `1000`, `2.5` → `2500`).
 ///
 /// Russian documents use a comma as the decimal separator. A dot is treated as
@@ -322,6 +356,15 @@ mod tests {
         assert_eq!(quantity_variants("1.000"), vec![1000, 1_000_000]);
         assert_eq!(quantity_variants("1,000"), vec![1000]);
         assert_eq!(parse_quantity_milli("12").unwrap().milli, 12_000);
+    }
+
+    #[test]
+    fn four_decimal_prices_keep_their_precision() {
+        assert_eq!(parse_price_ten_thousandths("1 885.2457"), Some(18_852_457));
+        assert_eq!(parse_quantity_ten_thousandths("14.0000"), Some(140_000));
+        assert!(has_more_than_two_decimals("1 885.2457"));
+        assert!(!has_more_than_two_decimals("1 885.25"));
+        assert!(!has_more_than_two_decimals("1 885"));
     }
 
     #[test]

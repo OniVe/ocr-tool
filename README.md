@@ -295,6 +295,10 @@ ocr-tool ocr <inputs...> -o <dir>
     [--recursive] [--json]
     [--max-pixels N] [--max-tokens N] [--timeout SECONDS]
     [--fast | --image-max-tokens N] [--parallel-pages 1|2]
+    [--detail-pass auto|always|off] [--detail-scales 2,3]
+    [--detail-max-requests 6] [--detail-apply all|table|header|report]
+    [--quality-checks on|off] [--quality-report json|md|all|off]
+    [--detail-on-cpu skip|allow]
 
 ocr-tool doctor [--model-dir PATH] [--llama-dir PATH] [--json]
 ocr-tool models download [--dir PATH] [--force]
@@ -316,6 +320,15 @@ ocr-tool gui
   keeps the page as rendered. Manual values skip detection; auto never guesses
   180°, so upside-down pages need `180`. The applied rotation is logged per
   page.
+- `--detail-pass auto` (default) adds a multi-scale pass over table and header
+  regions; `off` makes no extra requests. `--detail-scales 2,3` sets DPI
+  multipliers (capped at 600 dpi), `--detail-max-requests 6` caps extra requests
+  per page, and `--detail-apply all|table|header|report` controls whether
+  high/medium-confidence values may replace the table, the header, both or
+  nothing. `--quality-checks on|off` switches INN/KPP/arithmetic validation;
+  `--quality-report json|md|all|off` selects `<stem>_quality.json` and/or a
+  checks section in Markdown/HTML. On CPU the detail pass is skipped by default;
+  `--detail-on-cpu allow` enables it explicitly.
 - Progress is written to **stderr**; the final result (or `--json` report) goes
   to **stdout**. A selected-page list shorter than the document prints
   `page 9/11 (selected 1/3)`, not `page 9/3`.
@@ -385,6 +398,19 @@ block label, inner HTML) and adds a header, stable block ids and asset paths:
   `Blank-Page` blocks are skipped.
 - `assets` lists only files that were actually created, relative to the JSON.
   Invalid or tiny bboxes keep the JSON chunk but produce no PNG.
+
+### Quality report
+
+Each successful document can also produce `<stem>_quality.json`
+(`schema: "ocr-quality/v1"`). It records the recognized header fields with
+their candidates, confidence and checksum validity; table fusion candidates;
+INN/KPP/date/amount checks; the detail-pass scales, regions and request count;
+and warnings. A short `quality` block is added to `<stem>_meta.json`:
+`{"status":"pass|warn|fail","warnings":0,"report":"…_quality.json"}`. The
+detail pass never edits a low-confidence value: the original stays and the
+report explains why. `--quality-report off` disables the file, `md`/`all` add a
+«ПРОВЕРКИ» section to Markdown/HTML, and `--quality-checks off` keeps the
+detail pass but skips validation.
 
 `--extract-blocks` controls per-block files (default `none`):
 

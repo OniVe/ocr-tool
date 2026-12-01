@@ -15,6 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upside-down pages need the manual `180` value. PDF pages and
   PNG/JPEG/TIFF/WebP/BMP images use the same path, the GUI has a persisted
   orientation control, and the applied rotation is logged per page.
+- Quality detail pass for tables and invoice requisites. The first pass is
+  checked for INN/KPP checksums, Russian money/quantity/date formats and table
+  arithmetic; a `<stem>_quality.json` report (`ocr-quality/v1`) records fields,
+  candidates, checks and warnings, and `_meta.json` gets a short status. With
+  `--detail-pass auto` (the default) table and header regions are rendered at
+  two extra scales, fused by exact voting/medoid plus a bounded arithmetic
+  solver, and replaced only at high/medium confidence; low confidence keeps the
+  original and adds a warning. Every part is switchable:
+  `--detail-pass`, `--detail-scales`, `--detail-max-requests`,
+  `--detail-apply`, `--quality-checks`, `--quality-report` and
+  `--detail-on-cpu`. The GUI has a persisted «КАЧЕСТВО» section. Detail requests
+  are skipped on CPU unless explicitly allowed.
 
 ### Fixed
 

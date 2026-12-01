@@ -37,12 +37,16 @@ pub use process::hide_console;
 pub use progress::{LogLevel, ProgressEvent};
 pub use prompt::OCR_LAYOUT_PROMPT;
 pub use quality::{
-    analyze_table, dates_equal, extract_fields, find_date, format_money, format_quantity,
-    inn_valid, kpp_valid, normalize_field, normalize_tax_id, parse_date, parse_money_kopecks,
-    parse_quantity_milli, parse_rate_hundredths, quantity_variants, run_checks, CheckStatus,
-    Confidence, DetailReport, ExtractedFields, FieldCandidate, FieldHit, FieldKind, FieldReport,
-    PageQualityStats, QualityCheck, QualityReport, QualityStatus, QualitySummary, Quantity,
-    RegionReport, QUALITY_JSON_SCHEMA,
+    analyze_table, dates_equal, detect_table_columns, extract_fields, find_date, format_money,
+    format_quantity, fuse_extracted_fields, fuse_fields, fuse_tables, has_more_than_two_decimals,
+    inn_valid, kpp_valid, map_bbox_to_image, normalize_field, normalize_tax_id, parse_date,
+    parse_money_kopecks, parse_price_ten_thousandths, parse_quantity_milli,
+    parse_quantity_ten_thousandths, parse_rate_hundredths, quantity_variants, run_checks,
+    select_regions, CheckStatus, Confidence, DetailReport, ExtractedFields, FieldCandidate,
+    FieldCandidateEntry, FieldHit, FieldKind, FieldReport, FusedField, FusedTable,
+    PageQualityStats, QualityCheck, QualityReport, QualityStatus, QualitySummary, Quantity, Region,
+    RegionKind, RegionReport, TableCandidate, TableCandidateSummary, TableColumns, TableReport,
+    QUALITY_JSON_SCHEMA,
 };
 pub use rotation::Rotation;
 pub use table::{html_table_grid, normalize_cell_text, table_to_csv, TableCell, TableGrid};

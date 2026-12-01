@@ -24,7 +24,7 @@ use walkdir::WalkDir;
 
 use crate::device_name;
 use crate::download::check_model_sizes;
-use crate::quality::{analyze_first_pass, report_file_name, summary_line, PageQualityInput};
+use crate::quality::{report_file_name, summary_line, PageQualityInput};
 
 #[derive(Clone)]
 pub struct JobOptions {
@@ -106,6 +106,10 @@ impl Default for JobOptions {
 /// cropped with the same pixels the bboxes refer to.
 struct PageOutput {
     page_number: Option<u32>,
+    /// Zero-based page index in the source PDF; 0 for image inputs.
+    source_index: usize,
+    /// Concrete rotation applied by the first pass.
+    rotation: Rotation,
     html: String,
     jpeg: Vec<u8>,
     width: u32,
@@ -397,6 +401,19 @@ pub fn run_job(
             ),
         });
     }
+    events(ProgressEvent::Log {
+        level: ocr_core::LogLevel::Info,
+        message: format!(
+            "quality: detail pass {}, apply {}, scales {:?}, max requests {}, checks {}, report {}, on CPU {}",
+            options.quality.detail_pass.as_str(),
+            options.quality.detail_apply.as_str(),
+            options.quality.detail_scales,
+            options.quality.detail_max_requests,
+            if options.quality.quality_checks { "on" } else { "off" },
+            options.quality.quality_report.as_str(),
+            options.quality.detail_on_cpu.as_str(),
+        ),
+    });
     if options.effective_parallel_pages() > 1 {
         let parallel = options.effective_parallel_pages();
         events(ProgressEvent::Log {
@@ -635,6 +652,8 @@ fn process_document(
             }
             page_inputs.push(PageInput {
                 page_number: page.index + 1,
+                source_index: page.index as usize,
+                rotation: page.rotation,
                 selected_index: selected_offset as u32 + 1,
                 jpeg: page.jpeg,
                 width: page.width,
@@ -707,6 +726,8 @@ fn process_document(
                     pages_ok += 1;
                     pages.push(PageOutput {
                         page_number: Some(page_number),
+                        source_index: input.source_index,
+                        rotation: input.rotation,
                         html: clean,
                         jpeg: input.jpeg,
                         width: input.width,
@@ -758,6 +779,8 @@ fn process_document(
                     });
                     pages.push(PageOutput {
                         page_number: None,
+                        source_index: 0,
+                        rotation,
                         html: clean,
                         jpeg,
                         width,
@@ -793,22 +816,37 @@ fn process_document(
         let base_scale = if is_pdf(file) { options.dpi } else { 1 };
         let quality_inputs: Vec<PageQualityInput> = pages
             .iter()
-            .map(|page| PageQualityInput {
-                page_number: page.page_number.unwrap_or(1),
+            .enumerate()
+            .map(|(index, page)| PageQualityInput {
+                page_number: page.page_number.unwrap_or(index as u32 + 1),
+                source_index: page.source_index,
+                rotation: page.rotation,
                 width: page.width,
                 height: page.height,
                 blocks: parse_layout_blocks(&page.html, page.width, page.height),
             })
             .collect();
-        let quality = analyze_first_pass(&path_text, &quality_inputs, &options.quality, base_scale);
-        if options.quality.detail_pass.enabled() {
-            events(ProgressEvent::Log {
-                level: ocr_core::LogLevel::Info,
-                message: format!(
-                    "{path_text}: detail pass: checks only (multi-scale pass pending)"
-                ),
-            });
-        }
+        let cpu_only = server.device_used() == ocr_core::Device::Cpu;
+        let quality = {
+            let mut quality_log = |level: ocr_core::LogLevel, message: String| {
+                events(ProgressEvent::Log { level, message });
+            };
+            crate::quality::analyze_document(
+                file,
+                is_pdf(file),
+                options.password.as_deref(),
+                renderer,
+                server,
+                &quality_inputs,
+                &options.quality,
+                base_scale,
+                options.max_pixels,
+                options.max_tokens,
+                cpu_only,
+                cancel,
+                &mut quality_log,
+            )?
+        };
         if options.quality.quality_checks {
             events(ProgressEvent::Log {
                 level: ocr_core::LogLevel::Info,
@@ -843,18 +881,21 @@ fn process_document(
             .collect();
 
         let mut extracted_assets = Vec::new();
-        let needs_output = options.format.writes_json() || options.extract_blocks.writes_files();
+        let needs_output = options.format.writes_json()
+            || options.extract_blocks.writes_files()
+            || quality.has_replacements();
         let output = if needs_output {
             let source_name = file
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or(path_text.as_str());
-            let output = build_document_output(
+            let output = build_document_output_with_quality(
                 source_name,
                 &stem,
                 &prepared.output_dir,
                 &pages,
                 options.extract_blocks,
+                Some(&quality),
             );
             extracted_assets = output.files.clone();
             for warning in &output.warnings {
@@ -873,7 +914,8 @@ fn process_document(
                 Some(output) if options.extract_blocks.writes_files() => {
                     render_markdown_with_blocks(&title, &output.pages, options.extract_blocks)
                 }
-                _ => render_markdown_document(&title, &legacy_pages),
+                Some(output) => render_markdown_document(&title, &blocks_as_pages(output)),
+                None => render_markdown_document(&title, &legacy_pages),
             };
             if options.quality.quality_report.writes_markdown() {
                 if !markdown.ends_with('\n') {
@@ -891,7 +933,8 @@ fn process_document(
                 Some(output) if options.extract_blocks.writes_files() => {
                     render_html_with_blocks(&title, &output.pages, options.extract_blocks)
                 }
-                _ => render_html_document(&title, &legacy_pages),
+                Some(output) => render_html_document(&title, &blocks_as_pages(output)),
+                None => render_html_document(&title, &legacy_pages),
             };
             if options.quality.quality_report.writes_markdown() {
                 html = crate::quality::append_html_section(&html, &quality.report.to_html());
@@ -992,6 +1035,10 @@ fn render_options(options: &JobOptions) -> RenderOptions {
 /// One rendered page ready for recognition.
 struct PageInput {
     page_number: u32,
+    /// Zero-based page index in the source PDF.
+    source_index: usize,
+    /// Concrete rotation applied to this page.
+    rotation: Rotation,
     /// 1-based position in the selected page list.
     selected_index: u32,
     jpeg: Vec<u8>,
@@ -1143,6 +1190,23 @@ enum AssetKind {
     Txt,
 }
 
+/// Replace one header value in block HTML, trying the raw and escaped forms.
+/// Returns `None` when the value is not present, so the writer never guesses.
+fn replace_in_html_text(content: &str, old: &str, new: &str) -> Option<String> {
+    if old.trim().is_empty() {
+        return None;
+    }
+    let escaped_new = escape_html(new);
+    if content.contains(old) {
+        return Some(content.replace(old, &escaped_new));
+    }
+    let escaped_old = escape_html(old);
+    if escaped_old != old && content.contains(&escaped_old) {
+        return Some(content.replace(&escaped_old, &escaped_new));
+    }
+    None
+}
+
 fn is_image_label(label: &str) -> bool {
     label.eq_ignore_ascii_case("image") || label.eq_ignore_ascii_case("figure")
 }
@@ -1285,6 +1349,7 @@ fn write_png_asset(
 /// Build JSON pages and, when requested, crop/typed files for every block.
 /// Layout parsing and file creation are best-effort: a failed crop or write is
 /// a warning, never a failed document.
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_document_output(
     source_name: &str,
     stem: &str,
@@ -1292,13 +1357,42 @@ fn build_document_output(
     pages: &[PageOutput],
     mode: BlockExtraction,
 ) -> DocumentOutput {
+    build_document_output_with_quality(source_name, stem, output_dir, pages, mode, None)
+}
+
+fn build_document_output_with_quality(
+    source_name: &str,
+    stem: &str,
+    output_dir: &Path,
+    pages: &[PageOutput],
+    mode: BlockExtraction,
+    quality: Option<&crate::quality::DocumentQuality>,
+) -> DocumentOutput {
     let mut state = AssetState::default();
     let mut json_pages = Vec::with_capacity(pages.len());
     let mut output_pages = Vec::with_capacity(pages.len());
 
     for page in pages {
         let page_num = page.page_number.unwrap_or(1);
-        let blocks = parse_layout_blocks(&page.html, page.width, page.height);
+        let mut blocks = parse_layout_blocks(&page.html, page.width, page.height);
+        if let Some(page_quality) = quality.and_then(|quality| quality.page(page_num)) {
+            for replacement in &page_quality.table_replacements {
+                if let Some(block) = blocks.get_mut(replacement.block_index) {
+                    block.content = replacement.html.clone();
+                    block.text = ocr_core::html_to_text(&replacement.html);
+                }
+            }
+            for edit in &page_quality.header_edits {
+                if let Some(block) = blocks.get_mut(edit.block_index) {
+                    if let Some(content) =
+                        replace_in_html_text(&block.content, &edit.old, &edit.new)
+                    {
+                        block.content = content;
+                        block.text = ocr_core::html_to_text(&block.content);
+                    }
+                }
+            }
+        }
         let needs_crop = mode == BlockExtraction::All
             || (mode == BlockExtraction::Images
                 && blocks.iter().any(|block| is_image_label(&block.label)));
@@ -1560,6 +1654,22 @@ fn render_block_html(block: &OutputBlock, mode: BlockExtraction) -> String {
     }
     out.push_str("</section>");
     out
+}
+
+/// Plain page HTML from the already quality-adjusted blocks (used when only
+/// Markdown/HTML is requested, so the detail pass still reaches the content).
+fn blocks_as_pages(output: &DocumentOutput) -> Vec<(Option<u32>, String)> {
+    output
+        .pages
+        .iter()
+        .map(|page| {
+            let mut html = String::new();
+            for block in &page.blocks {
+                html.push_str(&block.content);
+            }
+            (page.page_number, html)
+        })
+        .collect()
 }
 
 /// Render Markdown with `<!-- block: … -->` markers and compact asset links.
@@ -2104,6 +2214,8 @@ mod tests {
             <div data-bbox="0 0 1000 1000" data-label="Text"><p>Счёт № 1</p></div>"#;
         let page = PageOutput {
             page_number: Some(1),
+            source_index: 0,
+            rotation: Rotation::None,
             html: html.to_string(),
             jpeg,
             width: 100,
@@ -2158,6 +2270,8 @@ mod tests {
             <div data-bbox="0 0 10 10" data-label="Image"></div>"#;
         let page = PageOutput {
             page_number: None,
+            source_index: 0,
+            rotation: Rotation::None,
             html: html.to_string(),
             jpeg,
             width: 100,
@@ -2231,6 +2345,8 @@ mod tests {
         }
         PageOutput {
             page_number: Some(1),
+            source_index: 0,
+            rotation: Rotation::None,
             html,
             jpeg: synthetic_jpeg(1000, 1000),
             width: 1000,
@@ -2415,6 +2531,8 @@ mod tests {
             <div data-bbox="500 0 1000 500" data-label="Text"><p>Текст</p></div>"#;
         let page = || PageOutput {
             page_number: Some(1),
+            source_index: 0,
+            rotation: Rotation::None,
             html: html.to_string(),
             jpeg: synthetic_jpeg(100, 100),
             width: 100,
@@ -2533,6 +2651,8 @@ mod tests {
             <div data-bbox="500 0 1000 500" data-label="Text"><p>Текст</p></div>"#;
         let page = PageOutput {
             page_number: Some(1),
+            source_index: 0,
+            rotation: Rotation::None,
             html: html.to_string(),
             jpeg: synthetic_jpeg(100, 100),
             width: 100,
@@ -2686,6 +2806,82 @@ mod tests {
         assert_eq!(render.rotation, Rotation::Cw90);
     }
 
+    #[test]
+    fn quality_replacements_change_table_and_header_blocks_only_at_high_confidence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let html = r#"<div data-bbox="0 0 1000 100" data-label="Text"><p>ИНН 7701304586</p></div>
+            <div data-bbox="0 100 1000 500" data-label="Table"><table><tr><td>old</td></tr></table></div>
+            <div data-bbox="0 500 1000 600" data-label="Text"><p>Прочий текст</p></div>"#;
+        let page = PageOutput {
+            page_number: Some(1),
+            source_index: 0,
+            rotation: Rotation::None,
+            html: html.to_string(),
+            jpeg: synthetic_jpeg(1000, 1000),
+            width: 1000,
+            height: 1000,
+        };
+        let mut report = ocr_core::QualityReport::new(
+            "x.png",
+            "2026-12-01T00:00:00.000Z",
+            ocr_core::DetailReport::default(),
+        );
+        report.detail_pass.enabled = true;
+        let quality = crate::quality::DocumentQuality {
+            report,
+            pages: vec![crate::quality::PageQuality {
+                page_number: 1,
+                table_replacements: vec![crate::quality::TableReplacement {
+                    block_index: 1,
+                    html: "<table><tr><td>fused</td></tr></table>".to_string(),
+                }],
+                header_edits: vec![crate::quality::HeaderEdit {
+                    block_index: 0,
+                    old: "7701304586".to_string(),
+                    new: "7701304585".to_string(),
+                }],
+            }],
+            tables: Vec::new(),
+            base_fields: std::collections::BTreeMap::new(),
+        };
+        let output = build_document_output_with_quality(
+            "x.png",
+            "x",
+            tmp.path(),
+            &[page],
+            BlockExtraction::None,
+            Some(&quality),
+        );
+        assert_eq!(output.json.pages[0].chunks[0].text, "ИНН 7701304585");
+        assert!(output.json.pages[0].chunks[0]
+            .content
+            .contains("7701304585"));
+        assert!(output.json.pages[0].chunks[1].content.contains("fused"));
+        assert_eq!(output.json.pages[0].chunks[1].text, "fused");
+        assert_eq!(output.json.pages[0].chunks[2].text, "Прочий текст");
+        let plain = blocks_as_pages(&output);
+        assert!(plain[0].1.contains("fused"));
+        assert!(plain[0].1.contains("7701304585"));
+    }
+
+    #[test]
+    fn html_text_replacement_tries_raw_and_escaped_values() {
+        assert_eq!(
+            replace_in_html_text("<p>ИНН 123</p>", "123", "456").as_deref(),
+            Some("<p>ИНН 456</p>")
+        );
+        assert_eq!(
+            replace_in_html_text(
+                "<p>ООО &quot;Ромашка&quot;</p>",
+                "ООО \"Ромашка\"",
+                "ООО \"Лютик\""
+            )
+            .as_deref(),
+            Some("<p>ООО &quot;Лютик&quot;</p>")
+        );
+        assert_eq!(replace_in_html_text("<p>нет</p>", "123", "456"), None);
+    }
+
     fn sample_document(source: &str) -> DocumentMeta {
         DocumentMeta {
             source: source.to_string(),
@@ -2787,6 +2983,8 @@ mod tests {
     fn page_input(number: u32) -> PageInput {
         PageInput {
             page_number: number,
+            source_index: number as usize - 1,
+            rotation: Rotation::None,
             selected_index: number,
             jpeg: vec![number as u8],
             width: 10,

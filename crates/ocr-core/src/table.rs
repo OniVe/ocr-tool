@@ -81,6 +81,31 @@ impl TableGrid {
     pub fn normalized_cell(&self, row: usize, column: usize) -> String {
         normalize_cell_text(self.cell_text(row, column))
     }
+
+    /// Remove leading/trailing rows that have no text. Detail crops sometimes
+    /// add an empty row that would otherwise make the grid shape incompatible.
+    pub fn trim_empty_edges(&mut self) {
+        while self
+            .rows
+            .first()
+            .map(|row| row_text_empty(row))
+            .unwrap_or(false)
+        {
+            self.rows.remove(0);
+        }
+        while self
+            .rows
+            .last()
+            .map(|row| row_text_empty(row))
+            .unwrap_or(false)
+        {
+            self.rows.pop();
+        }
+    }
+}
+
+fn row_text_empty(row: &[Option<TableCell>]) -> bool {
+    row.iter().flatten().all(|cell| cell.text.trim().is_empty())
 }
 
 /// Normalize whitespace, non-breaking spaces, long dashes and quotes in a cell.
@@ -431,6 +456,18 @@ mod tests {
         let html = grid.to_html();
         assert!(html.contains("<th colspan=\"2\">Итого</th>"), "{html}");
         assert!(html.contains("<td>A</td><td>B</td>"), "{html}");
+    }
+
+    #[test]
+    fn empty_edge_rows_are_trimmed() {
+        let mut grid = html_table_grid(
+            r#"<table><tr><td></td><td></td></tr><tr><td>A</td><td>B</td></tr><tr><td></td><td></td></tr></table>"#,
+        )
+        .unwrap();
+        assert_eq!(grid.height(), 3);
+        grid.trim_empty_edges();
+        assert_eq!(grid.height(), 1);
+        assert_eq!(grid.cell_text(0, 0), "A");
     }
 
     #[test]

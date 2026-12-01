@@ -5,20 +5,38 @@
 //! `ocr-quality/v1` report. No extra OCR requests are made here.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 use ocr_core::{
     extract_fields, html_table_grid, now_rfc3339, parse_layout_blocks, run_checks, CheckStatus,
     Confidence, DetailPass, DetailReport, FieldCandidate, FieldKind, FieldReport, LayoutBlock,
-    PageQualityStats, QualityReport, QualitySettings, QualitySummary, TableGrid,
+    LogLevel, PageQualityStats, QualityReport, QualitySettings, QualitySummary, Rotation,
+    TableGrid,
 };
+use ocr_engine::OcrServer;
+use ocr_pdf::PdfRenderer;
 
 /// One page's parsed first-pass layout.
 #[derive(Debug, Clone)]
 pub struct PageQualityInput {
     pub page_number: u32,
+    /// Zero-based index in the source PDF; 0 for images.
+    pub source_index: usize,
+    /// Concrete rotation applied by the first pass (never `Auto` in the app).
+    pub rotation: Rotation,
     pub width: u32,
     pub height: u32,
     pub blocks: Vec<LayoutBlock>,
+}
+
+/// One parsed table on a page, used to replace its grid after fusion.
+#[derive(Debug, Clone)]
+pub struct PageTable {
+    pub page: u32,
+    pub block_index: usize,
+    pub bbox: [u32; 4],
+    pub grid: TableGrid,
 }
 
 /// A table replacement prepared for the output writer (Stage 1b).
@@ -55,6 +73,9 @@ impl PageQuality {
 pub struct DocumentQuality {
     pub report: QualityReport,
     pub pages: Vec<PageQuality>,
+    pub tables: Vec<PageTable>,
+    /// Merged first-pass fields (used as the base candidate by the detail pass).
+    pub base_fields: BTreeMap<FieldKind, ocr_core::FieldHit>,
 }
 
 impl DocumentQuality {
@@ -98,6 +119,7 @@ pub fn analyze_first_pass(
 
     let mut merged_fields: BTreeMap<FieldKind, ocr_core::FieldHit> = BTreeMap::new();
     let mut tables: Vec<TableGrid> = Vec::new();
+    let mut page_tables: Vec<PageTable> = Vec::new();
     let mut field_pages: BTreeMap<FieldKind, u32> = BTreeMap::new();
     let mut page_quality = Vec::with_capacity(pages.len());
 
@@ -116,7 +138,7 @@ pub fn analyze_first_pass(
 
         let mut table_blocks = 0usize;
         let mut table_cells = 0usize;
-        for block in &page.blocks {
+        for (block_index, block) in page.blocks.iter().enumerate() {
             if !block.label.eq_ignore_ascii_case("table") {
                 continue;
             }
@@ -127,7 +149,13 @@ pub fn analyze_first_pass(
                     .iter()
                     .map(|row| row.iter().flatten().count())
                     .sum::<usize>();
-                tables.push(grid);
+                tables.push(grid.clone());
+                page_tables.push(PageTable {
+                    page: page.page_number,
+                    block_index,
+                    bbox: block.bbox,
+                    grid,
+                });
             }
         }
 
@@ -150,7 +178,8 @@ pub fn analyze_first_pass(
         report.warnings = warnings;
     }
 
-    for (kind, hit) in merged_fields {
+    for (kind, hit) in &merged_fields {
+        let kind = *kind;
         let page = field_pages.get(&kind).copied().unwrap_or(1);
         let valid = hit.valid;
         let confidence = if valid == Some(false) {
@@ -166,8 +195,9 @@ pub fn analyze_first_pass(
                 votes: 1,
                 valid,
                 page,
+                original: None,
                 candidates: vec![FieldCandidate {
-                    value: hit.value,
+                    value: hit.value.clone(),
                     scale: base_scale,
                     valid,
                     source: "base".to_string(),
@@ -179,7 +209,86 @@ pub fn analyze_first_pass(
     DocumentQuality {
         report,
         pages: page_quality,
+        tables: page_tables,
+        base_fields: merged_fields,
     }
+}
+
+/// Full quality stage: first-pass checks plus, when allowed, the multi-scale
+/// detail pass. Individual detail failures stay warnings; only a broken source
+/// or a cancelled job shortens the pass.
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_document(
+    file: &Path,
+    is_pdf: bool,
+    password: Option<&str>,
+    renderer: Option<&PdfRenderer>,
+    server: &OcrServer,
+    pages: &[PageQualityInput],
+    settings: &QualitySettings,
+    base_dpi: u32,
+    max_pixels: u64,
+    max_tokens: u32,
+    cpu_only: bool,
+    cancel: &AtomicBool,
+    log: &mut dyn FnMut(LogLevel, String),
+) -> anyhow::Result<DocumentQuality> {
+    let mut quality = analyze_first_pass(&file.display().to_string(), pages, settings, base_dpi);
+
+    if !settings.detail_pass.enabled() {
+        quality
+            .report
+            .detail_pass
+            .skipped
+            .push("detail pass is off".to_string());
+        return Ok(quality);
+    }
+    if cpu_only && settings.detail_on_cpu == ocr_core::DetailOnCpu::Skip {
+        let reason = "detail pass skipped on CPU (use --detail-on-cpu allow to enable)";
+        quality.report.detail_pass.skipped.push(reason.to_string());
+        log(LogLevel::Warning, reason.to_string());
+        return Ok(quality);
+    }
+
+    let outcome = match crate::detail::run_detail_pass(
+        file,
+        is_pdf,
+        password,
+        renderer,
+        server,
+        pages,
+        &quality.base_fields,
+        &quality.tables,
+        settings,
+        base_dpi,
+        max_pixels,
+        max_tokens,
+        cancel,
+        log,
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let reason = format!("detail pass failed; first-pass checks kept: {error:#}");
+            quality.report.detail_pass.skipped.push(reason.clone());
+            log(LogLevel::Warning, reason);
+            return Ok(quality);
+        }
+    };
+    crate::detail::merge_into_report(&mut quality.report, &outcome, settings.quality_checks);
+    quality.pages = outcome.pages;
+    for warning in outcome.warnings.iter().take(10) {
+        log(LogLevel::Warning, warning.clone());
+    }
+    log(
+        LogLevel::Info,
+        format!(
+            "detail pass: {} request(s), {} region(s) in {:.1}s",
+            outcome.detail.requests,
+            outcome.detail.regions.len(),
+            outcome.detail.elapsed_ms as f64 / 1000.0
+        ),
+    );
+    Ok(quality)
 }
 
 fn fields_count(page: &PageQualityInput) -> usize {
@@ -187,16 +296,25 @@ fn fields_count(page: &PageQualityInput) -> usize {
 }
 
 /// Parse the layout blocks of already recognized pages.
-pub fn page_inputs(pages: &[(Option<u32>, &str, u32, u32)]) -> Vec<PageQualityInput> {
+///
+/// Tuple order: `(page number, source page index, rotation, html, width,
+/// height)`. A missing page number means page 1 (single-image input).
+pub fn page_inputs(
+    pages: &[(Option<u32>, usize, Rotation, &str, u32, u32)],
+) -> Vec<PageQualityInput> {
     pages
         .iter()
         .enumerate()
         .map(
-            |(index, (page_number, html, width, height))| PageQualityInput {
-                page_number: page_number.unwrap_or(index as u32 + 1),
-                width: *width,
-                height: *height,
-                blocks: parse_layout_blocks(html, *width, *height),
+            |(index, (page_number, source_index, rotation, html, width, height))| {
+                PageQualityInput {
+                    page_number: page_number.unwrap_or(index as u32 + 1),
+                    source_index: *source_index,
+                    rotation: *rotation,
+                    width: *width,
+                    height: *height,
+                    blocks: parse_layout_blocks(html, *width, *height),
+                }
             },
         )
         .collect()
@@ -304,6 +422,8 @@ mod tests {
     fn sample_pages() -> Vec<PageQualityInput> {
         vec![PageQualityInput {
             page_number: 1,
+            source_index: 0,
+            rotation: ocr_core::Rotation::None,
             width: 1000,
             height: 1400,
             blocks: vec![
@@ -371,6 +491,23 @@ mod tests {
         let document = "<html><body><p>x</p></body></html>";
         let out = append_html_section(document, "<section>q</section>");
         assert!(out.contains("<p>x</p><section>q</section></body>"));
+    }
+
+    #[test]
+    fn cpu_skip_and_off_are_recognized_before_any_request() {
+        let settings = QualitySettings::default();
+        assert!(detail_skip_reason(&settings, ocr_core::Device::Cpu).is_some());
+        assert!(detail_skip_reason(&settings, ocr_core::Device::Gpu).is_none());
+        let allowed = QualitySettings {
+            detail_on_cpu: ocr_core::DetailOnCpu::Allow,
+            ..QualitySettings::default()
+        };
+        assert!(detail_skip_reason(&allowed, ocr_core::Device::Cpu).is_none());
+        let off = QualitySettings {
+            detail_pass: DetailPass::Off,
+            ..QualitySettings::default()
+        };
+        assert!(detail_skip_reason(&off, ocr_core::Device::Gpu).is_some());
     }
 
     #[test]

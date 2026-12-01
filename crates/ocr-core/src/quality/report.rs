@@ -91,8 +91,40 @@ pub struct FieldReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid: Option<bool>,
     pub page: u32,
+    /// First-pass value when fusion changed it (kept for audit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<FieldCandidate>,
+}
+
+/// Shape of one table candidate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableCandidateSummary {
+    pub scale: u32,
+    pub source: String,
+    pub rows: usize,
+    pub columns: usize,
+    pub cells: usize,
+}
+
+/// One table's fusion result, with the original and fused HTML for audit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableReport {
+    pub page: u32,
+    pub bbox: [u32; 4],
+    pub confidence: Confidence,
+    pub applied: bool,
+    #[serde(default)]
+    pub votes: u32,
+    #[serde(default)]
+    pub cells_changed: usize,
+    pub original: String,
+    pub fused: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<TableCandidateSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +170,8 @@ pub struct QualityReport {
     pub pages: Vec<PageQualityStats>,
     #[serde(default)]
     pub fields: BTreeMap<String, FieldReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<TableReport>,
     #[serde(default)]
     pub checks: Vec<QualityCheck>,
     #[serde(default)]
@@ -157,6 +191,7 @@ impl QualityReport {
             detail_pass: detail,
             pages: Vec::new(),
             fields: BTreeMap::new(),
+            tables: Vec::new(),
             checks: Vec::new(),
             warnings: Vec::new(),
         }
@@ -281,6 +316,7 @@ mod tests {
                 votes: 3,
                 valid: Some(true),
                 page: 1,
+                original: None,
                 candidates: vec![FieldCandidate {
                     value: "7701304585".to_string(),
                     scale: 0,

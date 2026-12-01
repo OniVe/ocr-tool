@@ -1,6 +1,7 @@
 //! Application layer shared by the CLI and GUI: preflight, job runner, doctor
 //! and model download.
 
+pub mod detail;
 pub mod doctor;
 pub mod download;
 pub mod job;
@@ -8,6 +9,7 @@ pub mod quality;
 pub mod runtime;
 pub mod setup;
 
+pub use detail::{run_detail_pass, DetailOutcome};
 pub use doctor::{doctor, print_doctor, Check, DoctorReport};
 pub use download::{
     download_models, download_models_cancellable, human_bytes, DownloadProgress, MODEL_FILES,
@@ -18,8 +20,8 @@ pub use ocr_engine::{
     DEFAULT_IMAGE_MAX_TOKENS, DEFAULT_PARALLEL_PAGES, FAST_IMAGE_MAX_TOKENS, MAX_PARALLEL_PAGES,
 };
 pub use quality::{
-    analyze_first_pass, detail_skip_reason, page_inputs, report_file_name, summary_line,
-    DocumentQuality, PageQuality, PageQualityInput, TableReplacement,
+    analyze_document, analyze_first_pass, detail_skip_reason, page_inputs, report_file_name,
+    summary_line, DocumentQuality, PageQuality, PageQualityInput, PageTable, TableReplacement,
 };
 pub use runtime::{
     download_runtime, runtime_assets, runtime_assets_for, runtime_download_mb, verify_runtime,

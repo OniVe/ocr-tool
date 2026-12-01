@@ -4,9 +4,12 @@
 //! warnings; a failing sum is a signal for the user, not permission to rewrite
 //! a number.
 
+use std::collections::BTreeSet;
+
 use super::fields::{ExtractedFields, FieldKind};
 use super::money::{
-    parse_money_kopecks, parse_quantity_milli, parse_rate_hundredths, quantity_variants,
+    parse_money_kopecks, parse_price_ten_thousandths, parse_quantity_milli,
+    parse_quantity_ten_thousandths, parse_rate_hundredths, quantity_variants,
 };
 use super::report::{CheckStatus, QualityCheck};
 use crate::table::TableGrid;
@@ -92,7 +95,7 @@ pub fn run_checks(
 
 /// Analyze one table grid: row arithmetic and totals.
 pub fn analyze_table(grid: &TableGrid, table_index: usize) -> (Vec<QualityCheck>, Vec<String>) {
-    let Some(columns) = Columns::detect(grid) else {
+    let Some(columns) = detect_table_columns(grid) else {
         return (Vec::new(), Vec::new());
     };
     let mut checks = Vec::new();
@@ -173,8 +176,28 @@ pub fn analyze_table(grid: &TableGrid, table_index: usize) -> (Vec<QualityCheck>
         let mut row_ok = true;
         if let (Some(price), Some(total), true) = (price, total, !quantity.is_empty()) {
             let chosen = choose_quantity(&quantity, price as i128, total as i128);
-            let expected = (chosen as i128 * price as i128) / 1000;
-            if (expected - total as i128).unsigned_abs() <= ROW_TOLERANCE as u128 {
+            let exact_quantity = parse_quantity_ten_thousandths(&quantity_text);
+            let exact_price = parse_price_ten_thousandths(&price_text);
+            let (expected, tolerance) = match (exact_quantity, exact_price) {
+                (Some(quantity_10k), Some(price_10k)) => {
+                    let product = quantity_10k as i128 * price_10k as i128;
+                    let expected = (product + 500_000) / 1_000_000;
+                    let tolerance = if super::money::has_more_than_two_decimals(&price_text) {
+                        ROW_TOLERANCE as u128
+                    } else {
+                        // The printed price may hide sub-kopeck digits; allow
+                        // up to half a kopeck per unit plus the normal slack.
+                        ((quantity_10k.unsigned_abs() as u128 + 9_999) / 10_000 / 2).max(1)
+                            + ROW_TOLERANCE as u128
+                    };
+                    (expected, tolerance)
+                }
+                _ => {
+                    let expected = (chosen as i128 * price as i128) / 1000;
+                    (expected, ROW_TOLERANCE as u128)
+                }
+            };
+            if (expected - total as i128).unsigned_abs() <= tolerance {
                 details.push(format!(
                     "{quantity} × {price} = {total}",
                     quantity = display_quantity(&quantity_text, chosen),
@@ -271,7 +294,7 @@ pub fn analyze_table(grid: &TableGrid, table_index: usize) -> (Vec<QualityCheck>
 
 fn totals_check(
     grid: &TableGrid,
-    columns: &Columns,
+    columns: &TableColumns,
     sums: &ColumnSums,
     prefix: &str,
 ) -> Option<QualityCheck> {
@@ -279,9 +302,15 @@ fn totals_check(
         let text = first_non_empty(grid, *row).to_lowercase();
         text.contains("всего") || text.contains("итого")
     })?;
+    let numeric: Vec<(usize, i64)> = (0..grid.width())
+        .filter_map(|column| {
+            parse_money_kopecks(grid.cell_text(total_row, column)).map(|value| (column, value))
+        })
+        .collect();
     let mut details = Vec::new();
     let mut ok = true;
     let mut checked = false;
+    let mut used = BTreeSet::new();
     for (label, column, expected) in [
         ("total", columns.total, sums.total),
         ("vat", columns.vat_amount, sums.vat),
@@ -290,20 +319,48 @@ fn totals_check(
         let (Some(column), Some(sum)) = (column, expected) else {
             continue;
         };
-        let Some(value) = parse_money_kopecks(grid.cell_text(total_row, column)) else {
-            continue;
-        };
         checked = true;
-        if (value as i128 - sum).unsigned_abs() <= TOTAL_TOLERANCE as u128 {
+        let direct = numeric
+            .iter()
+            .find(|(candidate, _)| *candidate == column && !used.contains(candidate))
+            .copied();
+        if let Some((candidate, value)) = direct {
+            if (value as i128 - sum).unsigned_abs() <= TOTAL_TOLERANCE as u128 {
+                used.insert(candidate);
+                details.push(format!(
+                    "{label} {value} = sum",
+                    value = super::money::format_money(value)
+                ));
+                continue;
+            }
+        }
+        // A totals row sometimes drops one column (for example the VAT rate),
+        // shifting the amounts left. Match by value before declaring a failure.
+        let shifted = numeric
+            .iter()
+            .find(|(candidate, value)| {
+                !used.contains(candidate)
+                    && (*value as i128 - sum).unsigned_abs() <= TOTAL_TOLERANCE as u128
+            })
+            .copied();
+        if let Some((candidate, value)) = shifted {
+            used.insert(candidate);
             details.push(format!(
-                "{label} {value} = sum",
+                "{label} {value} = sum (column shift)",
                 value = super::money::format_money(value)
             ));
-        } else {
+        } else if let Some((candidate, value)) = direct {
+            used.insert(candidate);
             ok = false;
             details.push(format!(
                 "{label} {value} != sum {sum}",
                 value = super::money::format_money(value),
+                sum = super::money::format_money(sum as i64)
+            ));
+        } else {
+            ok = false;
+            details.push(format!(
+                "{label}: no cell matches sum {sum}",
                 sum = super::money::format_money(sum as i64)
             ));
         }
@@ -393,18 +450,25 @@ fn first_non_empty(grid: &TableGrid, row: usize) -> String {
         .unwrap_or_default()
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Columns {
-    header_rows: usize,
-    quantity: Option<usize>,
-    price: Option<usize>,
-    total: Option<usize>,
-    vat_amount: Option<usize>,
-    total_with_vat: Option<usize>,
-    vat_rate: Option<usize>,
+/// Column positions recognized in an invoice table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TableColumns {
+    pub header_rows: usize,
+    pub quantity: Option<usize>,
+    pub price: Option<usize>,
+    pub total: Option<usize>,
+    pub vat_amount: Option<usize>,
+    pub total_with_vat: Option<usize>,
+    pub vat_rate: Option<usize>,
 }
 
-impl Columns {
+/// Find the known invoice columns in a table; `None` when the table is not a
+/// recognizable invoice/act table.
+pub fn detect_table_columns(grid: &TableGrid) -> Option<TableColumns> {
+    TableColumns::detect(grid)
+}
+
+impl TableColumns {
     fn detect(grid: &TableGrid) -> Option<Self> {
         let header_rows = (0..grid.height())
             .take_while(|row| {
@@ -545,6 +609,51 @@ mod tests {
             .iter()
             .any(|warning| warning.contains("arithmetic")));
         assert_eq!(grid.cell_text(1, 2), "101.00", "the grid is untouched");
+    }
+
+    #[test]
+    fn four_decimal_unit_prices_are_checked_exactly() {
+        let grid = html_table_grid(
+            r#"<table><tr><th>Количество</th><th>Цена</th><th>Стоимость без налога</th></tr>
+               <tr><td>14.0000</td><td>1 885.2457</td><td>26 393.44</td></tr></table>"#,
+        )
+        .unwrap();
+        let (checks, warnings) = analyze_table(&grid, 0);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(checks[0].status, CheckStatus::Pass, "{:?}", checks[0]);
+    }
+
+    #[test]
+    fn hidden_subkopeck_price_rounding_is_tolerated() {
+        let grid = html_table_grid(
+            r#"<table><tr><th>Количество</th><th>Цена</th><th>Стоимость без налога</th></tr>
+               <tr><td>42</td><td>631,15</td><td>26 508,20</td></tr></table>"#,
+        )
+        .unwrap();
+        let (checks, warnings) = analyze_table(&grid, 0);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(checks[0].status, CheckStatus::Pass, "{:?}", checks[0]);
+    }
+
+    #[test]
+    fn totals_row_with_a_missing_rate_column_is_aligned_by_value() {
+        let grid = html_table_grid(
+            r#"<table>
+              <tr><th>Наименование</th><th>Количество</th><th>Цена</th><th>Стоимость без налога</th><th>Налоговая ставка</th><th>Сумма налога</th><th>Стоимость с налогом</th></tr>
+              <tr><td>Товар</td><td>1</td><td>514,29</td><td>514,29</td><td>5%</td><td>25,71</td><td>540,00</td></tr>
+              <tr><td>Товар 2</td><td>1</td><td>547,62</td><td>547,62</td><td>5%</td><td>27,38</td><td>575,00</td></tr>
+              <tr><td colspan="3">Всего к оплате</td><td>1 061,91</td><td>53,09</td><td>1 115,00</td><td></td></tr>
+            </table>"#,
+        )
+        .unwrap();
+        let (checks, warnings) = analyze_table(&grid, 0);
+        let total = checks
+            .iter()
+            .find(|check| check.id == "table_total")
+            .unwrap();
+        assert_eq!(total.status, CheckStatus::Pass, "{}", total.detail);
+        assert!(total.detail.contains("column shift"), "{}", total.detail);
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
