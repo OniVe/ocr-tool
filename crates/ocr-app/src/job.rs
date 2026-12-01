@@ -110,6 +110,8 @@ struct PageOutput {
     source_index: usize,
     /// Concrete rotation applied by the first pass.
     rotation: Rotation,
+    /// llama-server stop reason, when the server reported one.
+    finish_reason: Option<String>,
     html: String,
     jpeg: Vec<u8>,
     width: u32,
@@ -716,6 +718,7 @@ fn process_document(
         // pages of a chunk finish independently.
         for attempt in attempts {
             let input = attempt.input;
+            let finish_reason = attempt.finish_reason;
             let page_number = input.page_number;
             match attempt.clean {
                 Ok(clean) if clean.is_empty() => {
@@ -728,6 +731,7 @@ fn process_document(
                         page_number: Some(page_number),
                         source_index: input.source_index,
                         rotation: input.rotation,
+                        finish_reason,
                         html: clean,
                         jpeg: input.jpeg,
                         width: input.width,
@@ -765,7 +769,8 @@ fn process_document(
         }
         match recognize_cancellable(server, &jpeg, options.max_tokens, cancel) {
             Ok(answer) => {
-                let clean = clean_model_html(&answer);
+                let finish_reason = answer.finish_reason.clone();
+                let clean = clean_model_html(&answer.text);
                 if clean.is_empty() {
                     pages_failed += 1;
                     errors.push("page 1: model returned an empty page".to_string());
@@ -781,6 +786,7 @@ fn process_document(
                         page_number: None,
                         source_index: 0,
                         rotation,
+                        finish_reason,
                         html: clean,
                         jpeg,
                         width,
@@ -821,12 +827,14 @@ fn process_document(
                 page_number: page.page_number.unwrap_or(index as u32 + 1),
                 source_index: page.source_index,
                 rotation: page.rotation,
+                finish_reason: page.finish_reason.clone(),
                 width: page.width,
                 height: page.height,
                 blocks: parse_layout_blocks(&page.html, page.width, page.height),
             })
             .collect();
         let cpu_only = server.device_used() == ocr_core::Device::Cpu;
+        let page_jpegs: Vec<&[u8]> = pages.iter().map(|page| page.jpeg.as_slice()).collect();
         let quality = {
             let mut quality_log = |level: ocr_core::LogLevel, message: String| {
                 events(ProgressEvent::Log { level, message });
@@ -838,11 +846,14 @@ fn process_document(
                 renderer,
                 server,
                 &quality_inputs,
+                &page_jpegs,
                 &options.quality,
                 base_scale,
                 options.max_pixels,
                 options.max_tokens,
                 cpu_only,
+                &prepared.output_dir,
+                &stem,
                 cancel,
                 &mut quality_log,
             )?
@@ -870,6 +881,9 @@ fn process_document(
         } else {
             false
         };
+        for coverage in &quality.coverage_files {
+            produced_outputs.push(coverage.clone());
+        }
         let quality_summary = quality.report.summary(if report_written {
             Some(report_name)
         } else {
@@ -1052,6 +1066,7 @@ struct PageAttempt {
     /// Sanitized model HTML; an empty `Ok` means an empty page, `Err` means
     /// recognition failed.
     clean: Result<String>,
+    finish_reason: Option<String>,
     elapsed: Duration,
 }
 
@@ -1072,7 +1087,7 @@ fn recognize_pages_chunked(
     pages: Vec<PageInput>,
     parallel_pages: u32,
     cancel: &AtomicBool,
-    recognize: &(dyn Fn(&[u8]) -> Result<String> + Sync),
+    recognize: &(dyn Fn(&[u8]) -> Result<ocr_engine::ChatResponse> + Sync),
     on_event: &mut dyn FnMut(PageEvent<'_>),
 ) -> (Vec<PageAttempt>, bool) {
     let parallel = parallel_pages.clamp(1, MAX_PARALLEL_PAGES) as usize;
@@ -1099,10 +1114,14 @@ fn recognize_pages_chunked(
                 let sender = sender.clone();
                 scope.spawn(move || {
                     let started = Instant::now();
-                    let clean = recognize(&input.jpeg).map(|answer| clean_model_html(&answer));
+                    let (clean, finish_reason) = match recognize(&input.jpeg) {
+                        Ok(answer) => (Ok(clean_model_html(&answer.text)), answer.finish_reason),
+                        Err(error) => (Err(error), None),
+                    };
                     let attempt = PageAttempt {
                         input,
                         clean,
+                        finish_reason,
                         elapsed: started.elapsed(),
                     };
                     let _ = sender.send((index, attempt));
@@ -1132,9 +1151,9 @@ fn recognize_cancellable(
     jpeg: &[u8],
     max_tokens: u32,
     cancel: &AtomicBool,
-) -> Result<String> {
+) -> Result<ocr_engine::ChatResponse> {
     std::thread::scope(|scope| {
-        let handle = scope.spawn(|| server.recognize_jpeg(jpeg, max_tokens));
+        let handle = scope.spawn(|| server.recognize_jpeg_meta(jpeg, max_tokens));
         while !handle.is_finished() {
             if cancel.load(Ordering::Relaxed) {
                 server.kill();
@@ -2215,6 +2234,7 @@ mod tests {
         let page = PageOutput {
             page_number: Some(1),
             source_index: 0,
+            finish_reason: None,
             rotation: Rotation::None,
             html: html.to_string(),
             jpeg,
@@ -2271,6 +2291,7 @@ mod tests {
         let page = PageOutput {
             page_number: None,
             source_index: 0,
+            finish_reason: None,
             rotation: Rotation::None,
             html: html.to_string(),
             jpeg,
@@ -2346,6 +2367,7 @@ mod tests {
         PageOutput {
             page_number: Some(1),
             source_index: 0,
+            finish_reason: None,
             rotation: Rotation::None,
             html,
             jpeg: synthetic_jpeg(1000, 1000),
@@ -2532,6 +2554,7 @@ mod tests {
         let page = || PageOutput {
             page_number: Some(1),
             source_index: 0,
+            finish_reason: None,
             rotation: Rotation::None,
             html: html.to_string(),
             jpeg: synthetic_jpeg(100, 100),
@@ -2652,6 +2675,7 @@ mod tests {
         let page = PageOutput {
             page_number: Some(1),
             source_index: 0,
+            finish_reason: None,
             rotation: Rotation::None,
             html: html.to_string(),
             jpeg: synthetic_jpeg(100, 100),
@@ -2815,6 +2839,7 @@ mod tests {
         let page = PageOutput {
             page_number: Some(1),
             source_index: 0,
+            finish_reason: None,
             rotation: Rotation::None,
             html: html.to_string(),
             jpeg: synthetic_jpeg(1000, 1000),
@@ -2843,6 +2868,7 @@ mod tests {
             }],
             tables: Vec::new(),
             base_fields: std::collections::BTreeMap::new(),
+            coverage_files: Vec::new(),
         };
         let output = build_document_output_with_quality(
             "x.png",
@@ -3029,7 +3055,10 @@ mod tests {
                     _ => {}
                 }
                 concurrency.fetch_sub(1, Ordering::SeqCst);
-                Ok(format!("<p>page {}</p>", jpeg[0]))
+                Ok(ocr_engine::ChatResponse {
+                    text: format!("<p>page {}</p>", jpeg[0]),
+                    finish_reason: None,
+                })
             }
         };
         let mut started = Vec::new();
@@ -3074,7 +3103,12 @@ mod tests {
 
     #[test]
     fn cancelled_parallel_run_starts_no_page_and_returns_empty() {
-        let recognize = |_: &[u8]| Ok("<p>never</p>".to_string());
+        let recognize = |_: &[u8]| {
+            Ok(ocr_engine::ChatResponse {
+                text: "<p>never</p>".to_string(),
+                finish_reason: None,
+            })
+        };
         let cancel = AtomicBool::new(true);
         let mut events = 0usize;
         let (attempts, cancelled) = recognize_pages_chunked(

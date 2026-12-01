@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use ocr_core::{discover_model_paths, platform_tag, runtime_dir_names, Device, ModelPaths};
 
-use crate::protocol::{build_request, parse_chat_response};
+use crate::protocol::{build_request, parse_chat_response_meta, ChatResponse};
 
 pub const LLAMA_ENV: &str = "OCR_LLAMA_SERVER";
 pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(180);
@@ -449,6 +449,11 @@ impl OcrServer {
 
     /// Send one image and return the model's raw HTML answer.
     pub fn recognize_jpeg(&self, jpeg: &[u8], max_tokens: u32) -> Result<String> {
+        Ok(self.recognize_jpeg_meta(jpeg, max_tokens)?.text)
+    }
+
+    /// Send one image and return the text plus `finish_reason`.
+    pub fn recognize_jpeg_meta(&self, jpeg: &[u8], max_tokens: u32) -> Result<ChatResponse> {
         if self.killed.load(Ordering::Relaxed) {
             bail!("llama-server has been stopped");
         }
@@ -476,8 +481,7 @@ impl OcrServer {
         let text = response
             .into_string()
             .context("cannot read llama-server response body")?;
-        let answer = parse_chat_response(&text)?;
-        Ok(answer)
+        parse_chat_response_meta(&text)
     }
 
     /// Kill the whole process tree. Safe to call multiple times.

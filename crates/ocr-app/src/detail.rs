@@ -1011,6 +1011,7 @@ mod tests {
             page_number: 1,
             source_index: 0,
             rotation: Rotation::None,
+            finish_reason: None,
             width: 1000,
             height: 1400,
             blocks: vec![

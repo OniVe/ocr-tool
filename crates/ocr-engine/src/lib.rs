@@ -3,7 +3,7 @@
 mod protocol;
 mod server;
 
-pub use protocol::{build_request, parse_chat_response};
+pub use protocol::{build_request, parse_chat_response, parse_chat_response_meta, ChatResponse};
 pub use server::{
     inspect_candidates, server_tuning, CandidateInfo, EngineConfig, OcrServer, ServerTuning,
     DEFAULT_CONTEXT_SIZE, DEFAULT_IMAGE_MAX_TOKENS, DEFAULT_MAX_TOKENS, DEFAULT_PARALLEL_PAGES,

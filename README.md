@@ -299,6 +299,8 @@ ocr-tool ocr <inputs...> -o <dir>
     [--detail-max-requests 6] [--detail-apply all|table|header|report]
     [--quality-checks on|off] [--quality-report json|md|all|off]
     [--detail-on-cpu skip|allow]
+    [--completeness on|off] [--coverage-image on|off]
+    [--fail-on-quality off|warn|fail]
 
 ocr-tool doctor [--model-dir PATH] [--llama-dir PATH] [--json]
 ocr-tool models download [--dir PATH] [--force]
@@ -332,6 +334,13 @@ ocr-tool gui
   `--quality-report json|md|all|off` selects `<stem>_quality.json` and/or a
   checks section in Markdown/HTML. On CPU the detail pass is skipped by default;
   `--detail-on-cpu allow` enables it explicitly.
+- `--completeness on|off` (default on) adds the post-processing completeness
+  layer: page coverage from the first-pass JPEG and layout bboxes, text-density,
+  model `finish_reason`/repetition health, table completeness and required-field
+  warnings. It makes no extra OCR requests. `--coverage-image on|off` (default
+  on) writes `<stem>_quality_cover_p<N>.png` with green block boxes and red
+  uncovered regions. `--fail-on-quality off|warn|fail` (default off) optionally
+  turns those quality statuses into exit code `3`.
 - Progress is written to **stderr**; the final result (or `--json` report) goes
   to **stdout**. A selected-page list shorter than the document prints
   `page 9/11 (selected 1/3)`, not `page 9/3`.
@@ -411,9 +420,12 @@ INN/KPP/date/amount checks; the detail-pass scales, regions and request count;
 and warnings. A short `quality` block is added to `<stem>_meta.json`:
 `{"status":"pass|warn|fail","warnings":0,"report":"…_quality.json"}`. The
 detail pass never edits a low-confidence value: the original stays and the
-report explains why. `--quality-report off` disables the file, `md`/`all` add a
-«ПРОВЕРКИ» section to Markdown/HTML, and `--quality-checks off` keeps the
-detail pass but skips validation.
+report explains why. When completeness is enabled, the report adds a
+`completeness` block with per-page ink coverage, uncovered regions, text-density
+and model-health warnings, table issues and missing requisites; the top-level
+status includes it, and coverage PNG paths are recorded there. `--quality-report
+off` disables the file, `md`/`all` add a «ПРОВЕРКИ» section to Markdown/HTML, and
+`--quality-checks off` keeps the detail pass but skips validation.
 
 `--extract-blocks` controls per-block files (default `none`):
 

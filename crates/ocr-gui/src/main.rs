@@ -306,6 +306,8 @@ struct OcrApp {
     detail_apply_header: bool,
     quality_checks: bool,
     quality_report: QualityReportMode,
+    quality_completeness: bool,
+    quality_coverage_image: bool,
     /// Advanced: DPI multipliers as a comma-separated string (`2,3`).
     detail_scales: String,
     detail_max_requests: u32,
@@ -495,6 +497,8 @@ impl OcrApp {
         let detail_apply_header = quality.detail_apply.applies_header();
         let quality_checks = quality.quality_checks;
         let quality_report = quality.quality_report;
+        let quality_completeness = quality.completeness;
+        let quality_coverage_image = quality.coverage_image;
         let detail_scales = quality
             .detail_scales
             .iter()
@@ -543,6 +547,8 @@ impl OcrApp {
             detail_apply_header,
             quality_checks,
             quality_report,
+            quality_completeness,
+            quality_coverage_image,
             detail_scales,
             detail_max_requests,
             detail_on_cpu_allowed,
@@ -1097,6 +1103,9 @@ impl OcrApp {
             detail_apply,
             quality_checks: self.quality_checks,
             quality_report: self.quality_report,
+            completeness: self.quality_completeness,
+            coverage_image: self.quality_coverage_image,
+            fail_on_quality: ocr_core::FailOnQuality::Off,
             detail_on_cpu: if self.detail_on_cpu_allowed {
                 DetailOnCpu::Allow
             } else {

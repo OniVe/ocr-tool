@@ -153,38 +153,7 @@ fn otsu_ink(gray: &GrayImage) -> GrayImage {
     for pixel in gray.pixels() {
         histogram[pixel.0[0] as usize] += 1;
     }
-    let total: u64 = gray.width() as u64 * gray.height() as u64;
-    let sum: f64 = histogram
-        .iter()
-        .enumerate()
-        .map(|(value, count)| value as f64 * *count as f64)
-        .sum();
-
-    let mut best = 0.0;
-    let mut threshold = 128u8;
-    let mut weight_background = 0u64;
-    let mut sum_background = 0.0;
-    for value in 0..256 {
-        weight_background += histogram[value];
-        if weight_background == 0 {
-            continue;
-        }
-        let weight_foreground = total - weight_background;
-        if weight_foreground == 0 {
-            break;
-        }
-        sum_background += value as f64 * histogram[value] as f64;
-        let mean_background = sum_background / weight_background as f64;
-        let mean_foreground = (sum - sum_background) / weight_foreground as f64;
-        let between = weight_background as f64
-            * weight_foreground as f64
-            * (mean_background - mean_foreground).powi(2);
-        if between > best {
-            best = between;
-            // `ink = pixel < threshold`: the first foreground intensity.
-            threshold = (value as u16 + 1).min(255) as u8;
-        }
-    }
+    let threshold = ocr_core::quality::otsu_threshold(&histogram);
 
     let mut ink = GrayImage::new(gray.width(), gray.height());
     for (x, y, pixel) in gray.enumerate_pixels() {

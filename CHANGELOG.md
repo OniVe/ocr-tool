@@ -29,6 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--detail-apply`, `--quality-checks`, `--quality-report` and
   `--detail-on-cpu`. The GUI has a persisted «КАЧЕСТВО» section. Detail requests
   are skipped on CPU unless explicitly allowed.
+- Completeness P0: a post-processing layer over the first-pass page JPEG, layout
+  blocks and model response (`finish_reason`). It reports page ink coverage and
+  uncovered regions, writes red/green `<stem>_quality_cover_p<N>.png` overlays,
+  flags empty large text blocks, truncated/blank/repetitive model answers,
+  incomplete tables and missing requisites. No extra OCR requests. Enabled by
+  default; `--completeness off`, `--coverage-image off` and the GUI «Проверять
+  полноту» / «Карта покрытия» controls can disable it. `--fail-on-quality
+  off|warn|fail` optionally maps the quality status to exit code 3.
 
 ### Fixed
 

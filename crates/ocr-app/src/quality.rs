@@ -25,6 +25,7 @@ pub struct PageQualityInput {
     pub source_index: usize,
     /// Concrete rotation applied by the first pass (never `Auto` in the app).
     pub rotation: Rotation,
+    pub finish_reason: Option<String>,
     pub width: u32,
     pub height: u32,
     pub blocks: Vec<LayoutBlock>,
@@ -76,6 +77,8 @@ pub struct DocumentQuality {
     pub tables: Vec<PageTable>,
     /// Merged first-pass fields (used as the base candidate by the detail pass).
     pub base_fields: BTreeMap<FieldKind, ocr_core::FieldHit>,
+    /// Coverage PNGs written by the completeness stage (absolute paths).
+    pub coverage_files: Vec<String>,
 }
 
 impl DocumentQuality {
@@ -207,6 +210,7 @@ pub fn analyze_first_pass(
         pages: page_quality,
         tables: page_tables,
         base_fields: merged_fields,
+        coverage_files: Vec::new(),
     }
 }
 
@@ -221,79 +225,138 @@ pub fn analyze_document(
     renderer: Option<&PdfRenderer>,
     server: &OcrServer,
     pages: &[PageQualityInput],
+    page_jpegs: &[&[u8]],
     settings: &QualitySettings,
     base_dpi: u32,
     max_pixels: u64,
     max_tokens: u32,
     cpu_only: bool,
+    output_dir: &Path,
+    stem: &str,
     cancel: &AtomicBool,
     log: &mut dyn FnMut(LogLevel, String),
 ) -> anyhow::Result<DocumentQuality> {
     let mut quality = analyze_first_pass(&file.display().to_string(), pages, settings, base_dpi);
 
+    let mut run_detail = true;
     if !settings.detail_pass.enabled() {
         mark_detail_skipped(&mut quality.report, "detail pass is off");
-        return Ok(quality);
-    }
-    if cpu_only && settings.detail_on_cpu == ocr_core::DetailOnCpu::Skip {
+        run_detail = false;
+    } else if cpu_only && settings.detail_on_cpu == ocr_core::DetailOnCpu::Skip {
         let reason = "detail pass skipped on CPU (use --detail-on-cpu allow to enable)";
         mark_detail_skipped(&mut quality.report, reason);
         log(LogLevel::Warning, reason.to_string());
-        return Ok(quality);
-    }
-    if settings.detail_pass == DetailPass::Auto {
+        run_detail = false;
+    } else if settings.detail_pass == DetailPass::Auto {
         let decision = auto_detail_decision(&quality.report, pages);
         if !decision.needed {
             let reason = "auto: first-pass checks passed; use always to force";
             mark_detail_skipped(&mut quality.report, reason);
             log(LogLevel::Info, reason.to_string());
-            return Ok(quality);
+            run_detail = false;
+        } else {
+            log(
+                LogLevel::Info,
+                format!("auto: detail pass needed ({})", decision.reasons.join("; ")),
+            );
         }
-        log(
-            LogLevel::Info,
-            format!("auto: detail pass needed ({})", decision.reasons.join("; ")),
-        );
     }
 
-    let outcome = match crate::detail::run_detail_pass(
-        file,
-        is_pdf,
-        password,
-        renderer,
-        server,
-        pages,
-        &quality.base_fields,
-        &quality.tables,
-        settings,
-        base_dpi,
-        max_pixels,
-        max_tokens,
-        cancel,
-        log,
-    ) {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            let reason = format!("detail pass failed; first-pass checks kept: {error:#}");
-            mark_detail_skipped(&mut quality.report, &reason);
-            log(LogLevel::Warning, reason);
-            return Ok(quality);
+    if run_detail {
+        match crate::detail::run_detail_pass(
+            file,
+            is_pdf,
+            password,
+            renderer,
+            server,
+            pages,
+            &quality.base_fields,
+            &quality.tables,
+            settings,
+            base_dpi,
+            max_pixels,
+            max_tokens,
+            cancel,
+            log,
+        ) {
+            Ok(outcome) => {
+                crate::detail::merge_into_report(
+                    &mut quality.report,
+                    &outcome,
+                    settings.quality_checks,
+                );
+                quality.pages = outcome.pages;
+                for warning in outcome.warnings.iter().take(10) {
+                    log(LogLevel::Warning, warning.clone());
+                }
+                log(
+                    LogLevel::Info,
+                    format!(
+                        "detail pass: {} request(s), {} region(s) in {:.1}s",
+                        outcome.detail.requests,
+                        outcome.detail.regions.len(),
+                        outcome.detail.elapsed_ms as f64 / 1000.0
+                    ),
+                );
+            }
+            Err(error) => {
+                let reason = format!("detail pass failed; first-pass checks kept: {error:#}");
+                mark_detail_skipped(&mut quality.report, &reason);
+                log(LogLevel::Warning, reason);
+            }
         }
-    };
-    crate::detail::merge_into_report(&mut quality.report, &outcome, settings.quality_checks);
-    quality.pages = outcome.pages;
-    for warning in outcome.warnings.iter().take(10) {
-        log(LogLevel::Warning, warning.clone());
     }
-    log(
-        LogLevel::Info,
-        format!(
-            "detail pass: {} request(s), {} region(s) in {:.1}s",
-            outcome.detail.requests,
-            outcome.detail.regions.len(),
-            outcome.detail.elapsed_ms as f64 / 1000.0
-        ),
-    );
+
+    if settings.completeness {
+        match crate::completeness::analyze_completeness(
+            pages,
+            page_jpegs,
+            &quality.report,
+            settings,
+            output_dir,
+            stem,
+        ) {
+            Ok(outcome) => {
+                if let Some(coverage) = completeness_coverage(&outcome.report) {
+                    let regions: usize = outcome
+                        .report
+                        .pages
+                        .iter()
+                        .map(|page| page.uncovered_regions.len())
+                        .sum();
+                    log(
+                        LogLevel::Info,
+                        format!(
+                            "completeness: coverage {:.1}%, {} suspicious region(s)",
+                            coverage * 100.0,
+                            regions
+                        ),
+                    );
+                }
+                quality.report.completeness = Some(outcome.report);
+                quality.coverage_files = outcome.files;
+            }
+            Err(error) => {
+                quality
+                    .report
+                    .warnings
+                    .push(format!("completeness failed: {error:#}"));
+                log(LogLevel::Warning, format!("completeness failed: {error:#}"));
+            }
+        }
+    }
     Ok(quality)
+}
+
+fn completeness_coverage(report: &ocr_core::CompletenessReport) -> Option<f64> {
+    report
+        .pages
+        .iter()
+        .filter(|page| page.ink_fraction > 0.0)
+        .map(|page| page.covered_ink_fraction)
+        .fold(None, |current: Option<f64>, value| {
+            Some(current.map(|current| current.min(value)).unwrap_or(value))
+        })
 }
 
 fn fields_count(page: &PageQualityInput) -> usize {
@@ -316,6 +379,7 @@ pub fn page_inputs(
                     page_number: page_number.unwrap_or(index as u32 + 1),
                     source_index: *source_index,
                     rotation: *rotation,
+                    finish_reason: None,
                     width: *width,
                     height: *height,
                     blocks: parse_layout_blocks(html, *width, *height),
@@ -564,6 +628,7 @@ mod tests {
             page_number: 1,
             source_index: 0,
             rotation: ocr_core::Rotation::None,
+            finish_reason: None,
             width: 1000,
             height: 1400,
             blocks,
@@ -704,6 +769,7 @@ mod tests {
             page_number: 1,
             source_index: 0,
             rotation: ocr_core::Rotation::None,
+            finish_reason: None,
             width: 1000,
             height: 1400,
             blocks: vec![

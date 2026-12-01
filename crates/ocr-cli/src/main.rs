@@ -10,8 +10,8 @@ use ocr_app::{doctor, download_models, preflight, print_doctor, run_job, JobOpti
 use ocr_app::{DEFAULT_IMAGE_MAX_TOKENS, FAST_IMAGE_MAX_TOKENS};
 use ocr_core::{
     default_runtime_dir, resolve_model_dir, BlockExtraction, DetailApply, DetailOnCpu, DetailPass,
-    Device, LogLevel, OutputFormat, ProgressEvent, QualityReportMode, QualitySettings, Rotation,
-    MODEL_ENV, RUNTIME_TAG,
+    Device, FailOnQuality, LogLevel, OutputFormat, ProgressEvent, QualityReportMode,
+    QualitySettings, Rotation, MODEL_ENV, RUNTIME_TAG,
 };
 
 #[derive(Parser)]
@@ -196,6 +196,35 @@ struct OcrArgs {
         value_parser = parse_detail_on_cpu
     )]
     detail_on_cpu: DetailOnCpu,
+
+    /// Coverage/model-health/table/required-field completeness checks
+    #[arg(
+        long,
+        default_value = "on",
+        value_name = "on|off",
+        value_parser = parse_on_off,
+        action = clap::ArgAction::Set
+    )]
+    completeness: bool,
+
+    /// Write red/green page coverage PNGs
+    #[arg(
+        long,
+        default_value = "on",
+        value_name = "on|off",
+        value_parser = parse_on_off,
+        action = clap::ArgAction::Set
+    )]
+    coverage_image: bool,
+
+    /// Exit with code 3 when quality reaches warn/fail (default off)
+    #[arg(
+        long,
+        default_value = "off",
+        value_name = "off|warn|fail",
+        value_parser = parse_fail_on_quality
+    )]
+    fail_on_quality: FailOnQuality,
 }
 
 #[derive(Args)]
@@ -324,6 +353,30 @@ fn parse_detail_on_cpu(value: &str) -> Result<DetailOnCpu, String> {
     value.parse()
 }
 
+fn parse_fail_on_quality(value: &str) -> Result<FailOnQuality, String> {
+    value.parse()
+}
+
+fn quality_gate_failed(report: &ocr_app::JobReport, policy: FailOnQuality) -> bool {
+    match policy {
+        FailOnQuality::Off => false,
+        FailOnQuality::Warn => report.documents.iter().any(|document| {
+            document
+                .quality
+                .as_ref()
+                .map(|quality| quality.status != ocr_core::QualityStatus::Pass)
+                .unwrap_or(false)
+        }),
+        FailOnQuality::Fail => report.documents.iter().any(|document| {
+            document
+                .quality
+                .as_ref()
+                .map(|quality| quality.status == ocr_core::QualityStatus::Fail)
+                .unwrap_or(false)
+        }),
+    }
+}
+
 fn parse_on_off(value: &str) -> Result<bool, String> {
     match value.trim().to_ascii_lowercase().as_str() {
         "on" | "yes" | "true" | "1" => Ok(true),
@@ -400,6 +453,9 @@ fn run_ocr(args: OcrArgs) -> Result<i32> {
             quality_checks: args.quality_checks,
             quality_report: args.quality_report,
             detail_on_cpu: args.detail_on_cpu,
+            completeness: args.completeness,
+            coverage_image: args.coverage_image,
+            fail_on_quality: args.fail_on_quality,
         },
         preloaded_server: None,
     };
@@ -443,13 +499,17 @@ fn run_ocr(args: OcrArgs) -> Result<i32> {
                 for output in &report.outputs {
                     println!("  {output}");
                 }
-                let succeeded =
-                    !report.cancelled && report.documents_failed == 0 && report.pages_failed == 0;
-                return Ok(if succeeded { 0 } else { 3 });
             }
             let succeeded =
                 !report.cancelled && report.documents_failed == 0 && report.pages_failed == 0;
-            Ok(if succeeded { 0 } else { 3 })
+            let quality_failed = quality_gate_failed(&report, options.quality.fail_on_quality);
+            if quality_failed && succeeded {
+                eprintln!(
+                    "ocr-tool: quality gate: {} requested and a document reached that status",
+                    options.quality.fail_on_quality
+                );
+            }
+            Ok(if succeeded && !quality_failed { 0 } else { 3 })
         }
         Err(error) => {
             eprintln!("ocr-tool: processing failed: {error:#}");
@@ -880,9 +940,40 @@ mod tests {
                 assert!(args.quality_checks);
                 assert_eq!(args.quality_report, QualityReportMode::Json);
                 assert_eq!(args.detail_on_cpu, DetailOnCpu::Skip);
+                assert!(args.completeness);
+                assert!(args.coverage_image);
+                assert_eq!(args.fail_on_quality, FailOnQuality::Off);
             }
             _ => panic!("expected ocr"),
         }
+    }
+
+    #[test]
+    fn completeness_flags_parse_and_disable() {
+        let cli = Cli::try_parse_from([
+            "ocr-tool",
+            "ocr",
+            "a.pdf",
+            "--completeness",
+            "off",
+            "--coverage-image",
+            "off",
+            "--fail-on-quality",
+            "warn",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Ocr(args) => {
+                assert!(!args.completeness);
+                assert!(!args.coverage_image);
+                assert_eq!(args.fail_on_quality, FailOnQuality::Warn);
+            }
+            _ => panic!("expected ocr"),
+        }
+        assert!(
+            Cli::try_parse_from(["ocr-tool", "ocr", "a.pdf", "--fail-on-quality", "strict"])
+                .is_err()
+        );
     }
 
     #[test]
@@ -965,6 +1056,9 @@ mod tests {
                     quality_checks: args.quality_checks,
                     quality_report: args.quality_report,
                     detail_on_cpu: args.detail_on_cpu,
+                    completeness: args.completeness,
+                    coverage_image: args.coverage_image,
+                    fail_on_quality: args.fail_on_quality,
                 };
                 assert_eq!(settings.detail_pass, DetailPass::Off);
                 assert_eq!(settings.quality_report, QualityReportMode::Md);

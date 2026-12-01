@@ -10,6 +10,7 @@ pub mod fields;
 pub mod fuse;
 pub mod inn;
 pub mod money;
+pub mod otsu;
 pub mod regions;
 pub mod report;
 
@@ -26,9 +27,10 @@ pub use money::{
     parse_price_ten_thousandths, parse_quantity_milli, parse_quantity_ten_thousandths,
     parse_rate_hundredths, quantity_variants, Quantity,
 };
+pub use otsu::otsu_threshold;
 pub use regions::{map_bbox_to_image, select_regions, Region, RegionKind};
 pub use report::{
-    CheckStatus, Confidence, DetailReport, FieldCandidate, FieldReport, PageQualityStats,
-    QualityCheck, QualityReport, QualityStatus, QualitySummary, RegionReport,
-    TableCandidateSummary, TableReport, QUALITY_JSON_SCHEMA,
+    CheckStatus, CompletenessPage, CompletenessReport, Confidence, DetailReport, FieldCandidate,
+    FieldReport, PageQualityStats, QualityCheck, QualityReport, QualityStatus, QualitySummary,
+    RegionReport, TableCandidateSummary, TableReport, UncoveredRegion, QUALITY_JSON_SCHEMA,
 };

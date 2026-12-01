@@ -105,6 +105,12 @@ pub struct GuiPrefs {
     /// `skip` (default) or `allow`.
     #[serde(default)]
     pub detail_on_cpu: Option<String>,
+    /// Completeness checks (`true` when missing).
+    #[serde(default)]
+    pub completeness: Option<bool>,
+    /// Coverage overlay PNGs (`true` when missing).
+    #[serde(default)]
+    pub coverage_image: Option<bool>,
 }
 
 fn default_preload_model() -> bool {
@@ -142,6 +148,8 @@ impl Default for GuiPrefs {
             detail_scales: None,
             detail_max_requests: None,
             detail_on_cpu: None,
+            completeness: None,
+            coverage_image: None,
         }
     }
 }
@@ -291,6 +299,9 @@ impl GuiPrefs {
             quality_checks: self.quality_checks.unwrap_or(true),
             quality_report: self.quality_report_mode(),
             detail_on_cpu: self.detail_on_cpu(),
+            completeness: self.completeness.unwrap_or(true),
+            coverage_image: self.coverage_image.unwrap_or(true),
+            fail_on_quality: ocr_core::FailOnQuality::Off,
         }
     }
 }
@@ -394,6 +405,8 @@ mod tests {
             detail_scales: Some(vec![2, 4]),
             detail_max_requests: Some(4),
             detail_on_cpu: Some("allow".to_string()),
+            completeness: Some(false),
+            coverage_image: Some(false),
         };
         save_to(&path, &prefs).unwrap();
         assert_eq!(load_from(&path), prefs);
@@ -632,6 +645,9 @@ mod tests {
         assert!(quality.quality_checks);
         assert_eq!(quality.quality_report, QualityReportMode::Json);
         assert_eq!(quality.detail_on_cpu, DetailOnCpu::Skip);
+        assert!(quality.completeness);
+        assert!(quality.coverage_image);
+        assert_eq!(quality.fail_on_quality, ocr_core::FailOnQuality::Off);
     }
 
     #[test]

@@ -164,7 +164,76 @@ pub struct PageQualityStats {
     pub fields: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// One uncovered ink region on a page, in page pixels.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UncoveredRegion {
+    pub bbox: [u32; 4],
+    /// Fraction of the full page area covered by this component's ink.
+    pub ink_fraction: f64,
+}
+
+/// Completeness evidence for one page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompletenessPage {
+    pub page: u32,
+    pub ink_fraction: f64,
+    pub covered_ink_fraction: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uncovered_regions: Vec<UncoveredRegion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_density_warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_health: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub table_issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage_image: Option<String>,
+}
+
+impl CompletenessPage {
+    pub fn status(&self) -> QualityStatus {
+        if self.ink_fraction > 0.0 && self.covered_ink_fraction < 0.80 {
+            return QualityStatus::Fail;
+        }
+        if self
+            .model_health
+            .iter()
+            .any(|health| health.starts_with("fail:"))
+            || self
+                .table_issues
+                .iter()
+                .any(|issue| issue.starts_with("fail:"))
+        {
+            return QualityStatus::Fail;
+        }
+        // Tuned on the corpus: stamps, signatures and printed form rules
+        // legitimately leave ink outside text blocks. 0.85 keeps the target
+        // pass while still warning when a page loses substantial text.
+        if self.covered_ink_fraction < 0.85
+            || !self.text_density_warnings.is_empty()
+            || !self.model_health.is_empty()
+            || !self.table_issues.is_empty()
+            || !self.missing_fields.is_empty()
+        {
+            return QualityStatus::Warn;
+        }
+        QualityStatus::Pass
+    }
+}
+
+/// Document-level completeness block.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompletenessReport {
+    pub status: QualityStatus,
+    #[serde(default)]
+    pub pages: Vec<CompletenessPage>,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct QualityReport {
     pub schema: String,
     pub source: String,
@@ -180,6 +249,8 @@ pub struct QualityReport {
     pub checks: Vec<QualityCheck>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub completeness: Option<CompletenessReport>,
 }
 
 impl Serialize for QualityReport {
@@ -188,7 +259,7 @@ impl Serialize for QualityReport {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("QualityReport", 10)?;
+        let mut state = serializer.serialize_struct("QualityReport", 11)?;
         state.serialize_field("schema", &self.schema)?;
         state.serialize_field("source", &self.source)?;
         state.serialize_field("generated_at", &self.generated_at)?;
@@ -205,6 +276,9 @@ impl Serialize for QualityReport {
         }
         state.serialize_field("checks", &self.checks)?;
         state.serialize_field("warnings", &self.warnings)?;
+        if let Some(completeness) = &self.completeness {
+            state.serialize_field("completeness", completeness)?;
+        }
         state.end()
     }
 }
@@ -225,6 +299,7 @@ impl QualityReport {
             tables: Vec::new(),
             checks: Vec::new(),
             warnings: Vec::new(),
+            completeness: None,
         }
     }
 
@@ -233,6 +308,11 @@ impl QualityReport {
             .checks
             .iter()
             .any(|check| check.status == CheckStatus::Fail)
+            || self
+                .completeness
+                .as_ref()
+                .map(|completeness| completeness.status == QualityStatus::Fail)
+                .unwrap_or(false)
         {
             QualityStatus::Fail
         } else if !self.warnings.is_empty()
@@ -240,6 +320,11 @@ impl QualityReport {
                 .checks
                 .iter()
                 .any(|check| matches!(check.status, CheckStatus::Warn | CheckStatus::Skip))
+            || self
+                .completeness
+                .as_ref()
+                .map(|completeness| completeness.status == QualityStatus::Warn)
+                .unwrap_or(false)
         {
             QualityStatus::Warn
         } else {
@@ -248,10 +333,30 @@ impl QualityReport {
     }
 
     pub fn summary(&self, report_path: Option<String>) -> QualitySummary {
+        let completeness = self.completeness.as_ref();
+        let coverage = completeness.map(|completeness| {
+            completeness
+                .pages
+                .iter()
+                .filter(|page| page.ink_fraction > 0.0)
+                .map(|page| page.covered_ink_fraction)
+                .fold(1.0f64, f64::min)
+        });
+        let regions = completeness
+            .map(|completeness| {
+                completeness
+                    .pages
+                    .iter()
+                    .map(|page| page.uncovered_regions.len())
+                    .sum()
+            })
+            .unwrap_or(0);
         QualitySummary {
             status: self.status(),
             warnings: self.warnings.len(),
             report: report_path,
+            coverage,
+            regions,
         }
     }
 
@@ -317,12 +422,22 @@ impl QualityReport {
 }
 
 /// Compact block written into `<stem>_meta.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QualitySummary {
     pub status: QualityStatus,
     pub warnings: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
+    /// Worst page coverage when completeness ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<f64>,
+    /// Total uncovered regions across pages.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub regions: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[cfg(test)]
@@ -399,6 +514,36 @@ mod tests {
         assert_eq!(value["fields"]["seller_inn"]["confidence"], "high");
         assert_eq!(value["detail_pass"]["mode"], "auto");
         assert_eq!(value["checks"][0]["status"], "pass");
+    }
+
+    #[test]
+    fn completeness_contributes_status_and_meta_coverage() {
+        let mut report = sample();
+        report.completeness = Some(CompletenessReport {
+            status: QualityStatus::Warn,
+            pages: vec![CompletenessPage {
+                page: 1,
+                ink_fraction: 0.08,
+                covered_ink_fraction: 0.973,
+                uncovered_regions: vec![UncoveredRegion {
+                    bbox: [120, 2100, 420, 2240],
+                    ink_fraction: 0.006,
+                }],
+                text_density_warnings: Vec::new(),
+                model_health: Vec::new(),
+                table_issues: Vec::new(),
+                missing_fields: Vec::new(),
+                coverage_image: Some("doc_quality_cover_p1.png".to_string()),
+            }],
+            reasons: vec!["coverage 97.3%".to_string()],
+        });
+        assert_eq!(report.status(), QualityStatus::Warn);
+        let summary = report.summary(Some("doc_quality.json".to_string()));
+        assert_eq!(summary.coverage, Some(0.973));
+        assert_eq!(summary.regions, 1);
+        let value = serde_json::to_value(&report).unwrap();
+        assert_eq!(value["completeness"]["status"], "warn");
+        assert_eq!(value["status"], "warn");
     }
 
     #[test]

@@ -23,12 +23,27 @@ pub fn build_request(model: &str, jpeg: &[u8], max_tokens: u32) -> Value {
     })
 }
 
+/// Parsed model answer plus the server's stop reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatResponse {
+    pub text: String,
+    pub finish_reason: Option<String>,
+}
+
 /// Extract the answer from a llama-server response.
+///
+/// Kept as a `String` wrapper for callers that only need the text; the
+/// metadata variant also exposes `finish_reason`.
+pub fn parse_chat_response(body: &str) -> Result<String> {
+    Ok(parse_chat_response_meta(body)?.text)
+}
+
+/// Extract the answer and `finish_reason` from a llama-server response.
 ///
 /// With `--reasoning off` the HTML is in `message.content`. Some builds or
 /// older flags place it in `message.reasoning_content`; support both, as well
 /// as llama.cpp's native `/completion` shape (`content`) as a defensive extra.
-pub fn parse_chat_response(body: &str) -> Result<String> {
+pub fn parse_chat_response_meta(body: &str) -> Result<ChatResponse> {
     let value: Value =
         serde_json::from_str(body).map_err(|e| anyhow!("invalid JSON from llama-server: {e}"))?;
 
@@ -36,23 +51,48 @@ pub fn parse_chat_response(body: &str) -> Result<String> {
         .get("choices")
         .and_then(|c| c.as_array())
         .and_then(|c| c.first());
+    let finish_reason = choice
+        .and_then(|choice| choice.get("finish_reason"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            value.get("stop").and_then(Value::as_bool).map(|stop| {
+                if stop {
+                    "stop".to_string()
+                } else {
+                    "length".to_string()
+                }
+            })
+        });
 
     if let Some(choice) = choice {
         if let Some(message) = choice.get("message") {
             if let Some(content) = non_empty_str(message.get("content")) {
-                return Ok(content.to_string());
+                return Ok(ChatResponse {
+                    text: content.to_string(),
+                    finish_reason,
+                });
             }
             if let Some(reasoning) = non_empty_str(message.get("reasoning_content")) {
-                return Ok(reasoning.to_string());
+                return Ok(ChatResponse {
+                    text: reasoning.to_string(),
+                    finish_reason,
+                });
             }
         }
         if let Some(text) = non_empty_str(choice.get("text")) {
-            return Ok(text.to_string());
+            return Ok(ChatResponse {
+                text: text.to_string(),
+                finish_reason,
+            });
         }
     }
 
     if let Some(text) = non_empty_str(value.get("content")) {
-        return Ok(text.to_string());
+        return Ok(ChatResponse {
+            text: text.to_string(),
+            finish_reason,
+        });
     }
 
     if let Some(error) = value.get("error") {
@@ -61,9 +101,7 @@ pub fn parse_chat_response(body: &str) -> Result<String> {
 
     bail!(
         "llama-server response contains no OCR text (finish_reason={:?})",
-        choice
-            .and_then(|c| c.get("finish_reason"))
-            .and_then(|v| v.as_str())
+        finish_reason
     )
 }
 
@@ -96,6 +134,23 @@ mod tests {
     fn parses_content() {
         let body = r#"{"choices":[{"message":{"role":"assistant","content":"<div>Привет</div>"},"finish_reason":"stop"}]}"#;
         assert_eq!(parse_chat_response(body).unwrap(), "<div>Привет</div>");
+        let meta = parse_chat_response_meta(body).unwrap();
+        assert_eq!(meta.text, "<div>Привет</div>");
+        assert_eq!(meta.finish_reason.as_deref(), Some("stop"));
+    }
+
+    #[test]
+    fn exposes_length_finish_reason() {
+        let body = r#"{"choices":[{"message":{"content":"<p>partial"},"finish_reason":"length"}]}"#;
+        let meta = parse_chat_response_meta(body).unwrap();
+        assert_eq!(meta.finish_reason.as_deref(), Some("length"));
+    }
+
+    #[test]
+    fn native_stop_false_maps_to_length() {
+        let body = r#"{"content":"<p>partial","stop":false}"#;
+        let meta = parse_chat_response_meta(body).unwrap();
+        assert_eq!(meta.finish_reason.as_deref(), Some("length"));
     }
 
     #[test]

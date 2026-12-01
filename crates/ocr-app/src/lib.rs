@@ -1,6 +1,7 @@
 //! Application layer shared by the CLI and GUI: preflight, job runner, doctor
 //! and model download.
 
+pub mod completeness;
 pub mod detail;
 pub mod doctor;
 pub mod download;
@@ -9,6 +10,7 @@ pub mod quality;
 pub mod runtime;
 pub mod setup;
 
+pub use completeness::{analyze_completeness, CompletenessOutcome};
 pub use detail::{run_detail_pass, DetailOutcome};
 pub use doctor::{doctor, print_doctor, Check, DoctorReport};
 pub use download::{

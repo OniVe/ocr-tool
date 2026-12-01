@@ -167,6 +167,22 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
             "INN/KPP checksum and row/total arithmetic; values are never fudged.",
             "INN/KPP 校验和以及行/合计算术；不会篡改数值。",
         ),
+        "ПРОВЕРКИ" => ("CHECKS", "检查"),
+        "{} · покрытие {} · {} рег." => (
+            "{} · coverage {} · {} regions",
+            "{} · 覆盖 {} · {} 区域",
+        ),
+        "ОТКРЫТЬ ОТЧЁТ" => ("OPEN REPORT", "打开报告"),
+        "Проверять полноту" => ("Check completeness", "检查完整性"),
+        "Искать непокрытые блоки, пустые таблицы, обрезанный ответ и пропущенные реквизиты." => (
+            "Find uncovered blocks, empty tables, truncated responses and missing requisites.",
+            "查找未覆盖区块、空表格、被截断的响应和缺失要件。",
+        ),
+        "Карта покрытия" => ("Coverage map", "覆盖图"),
+        "Сохранять PNG с зелёными блоками и красными непокрытыми областями." => (
+            "Save a PNG with green blocks and red uncovered regions.",
+            "保存带绿色区块和红色未覆盖区域的 PNG。",
+        ),
         "Писать отчёт" => ("Write the report", "写入报告"),
         "Файл <stem>_quality.json рядом с результатом и краткий статус в _meta.json." => (
             "A <stem>_quality.json file next to the result and a short status in _meta.json.",
@@ -2831,6 +2847,67 @@ fn result_done(app: &mut OcrApp, ui: &mut egui::Ui) {
         11.0,
         INK,
     ));
+    let quality_documents: Vec<_> = report
+        .documents
+        .iter()
+        .filter_map(|document| document.quality.as_ref())
+        .collect();
+    if !quality_documents.is_empty() {
+        ui.add_space(6.0);
+        ui.label(pixel_text(tr(app.lang, "ПРОВЕРКИ"), 7.0, MUTED));
+        let status = if quality_documents
+            .iter()
+            .any(|quality| quality.status.as_str() == "fail")
+        {
+            "FAIL"
+        } else if quality_documents
+            .iter()
+            .any(|quality| quality.status.as_str() == "warn")
+        {
+            "WARN"
+        } else {
+            "PASS"
+        };
+        let coverage = quality_documents
+            .iter()
+            .filter_map(|quality| quality.coverage)
+            .fold(None, |current: Option<f64>, value| {
+                Some(current.map(|current| current.min(value)).unwrap_or(value))
+            });
+        let regions: usize = quality_documents
+            .iter()
+            .map(|quality| quality.regions)
+            .sum();
+        let coverage_text = coverage
+            .map(|value| format!("{:.0}%", value * 100.0))
+            .unwrap_or_else(|| "—".to_string());
+        ui.label(mono_text(
+            fill(
+                trf(app.lang, "{} · покрытие {} · {} рег."),
+                &[&status, &coverage_text, &regions],
+            ),
+            9.5,
+            MUTED,
+        ));
+        if let Some(path) = report
+            .documents
+            .iter()
+            .flat_map(|document| document.outputs.iter())
+            .find(|path| path.ends_with("_quality.json"))
+        {
+            if mono_button(
+                ui,
+                tr(app.lang, "ОТКРЫТЬ ОТЧЁТ"),
+                ButtonKind::Secondary,
+                true,
+            )
+            .clicked()
+            {
+                app.open_path(path);
+            }
+        }
+    }
+
     ui.add_space(6.0);
     divider(ui);
     ui.add_space(6.0);
@@ -3358,6 +3435,28 @@ fn advanced_grid(app: &mut OcrApp, ui: &mut egui::Ui) {
                     tr(
                         app.lang,
                         "Контрольная сумма ИНН/КПП и арифметика строк/итогов; значения не подгоняются.",
+                    ),
+                ) {
+                    app.save_prefs();
+                }
+                if check_row(
+                    ui,
+                    &mut app.quality_completeness,
+                    tr(app.lang, "Проверять полноту"),
+                    tr(
+                        app.lang,
+                        "Искать непокрытые блоки, пустые таблицы, обрезанный ответ и пропущенные реквизиты.",
+                    ),
+                ) {
+                    app.save_prefs();
+                }
+                if check_row(
+                    ui,
+                    &mut app.quality_coverage_image,
+                    tr(app.lang, "Карта покрытия"),
+                    tr(
+                        app.lang,
+                        "Сохранять PNG с зелёными блоками и красными непокрытыми областями.",
                     ),
                 ) {
                     app.save_prefs();
@@ -4360,6 +4459,8 @@ impl OcrApp {
             } else {
                 DetailOnCpu::Skip.as_str().to_string()
             }),
+            completeness: Some(self.quality_completeness),
+            coverage_image: Some(self.quality_coverage_image),
         });
     }
 }

@@ -300,6 +300,8 @@ ocr-tool ocr <inputs...> -o <dir>
     [--detail-max-requests 6] [--detail-apply all|table|header|report]
     [--quality-checks on|off] [--quality-report json|md|all|off]
     [--detail-on-cpu skip|allow]
+    [--completeness on|off] [--coverage-image on|off]
+    [--fail-on-quality off|warn|fail]
 
 ocr-tool doctor [--model-dir PATH] [--llama-dir PATH] [--json]
 ocr-tool models download [--dir PATH] [--force]
@@ -334,6 +336,13 @@ ocr-tool gui
   выбирает `<stem>_quality.json` и/или блок «ПРОВЕРКИ» в Markdown/HTML. На CPU
   detail-pass по умолчанию пропускается; `--detail-on-cpu allow` включает его
   явно.
+- `--completeness on|off` (по умолчанию on) включает слой проверки полноты:
+  покрытие страницы по JPEG первого прохода и bbox блоков, плотность текста,
+  здоровье ответа (`finish_reason`, повторы), полноту таблиц и обязательных
+  реквизитов. Дополнительных OCR-запросов нет. `--coverage-image on|off` (по
+  умолчанию on) пишет `<stem>_quality_cover_p<N>.png` с зелёными рамками блоков
+  и красными непокрытыми областями. `--fail-on-quality off|warn|fail` (по
+  умолчанию off) при желании превращает статус качества в код выхода `3`.
 - Прогресс — в **stderr**, итог или JSON-отчёт — в **stdout**. Если выбрана
   часть страниц, печатается `page 9/11 (selected 1/3)`, а не `page 9/3`.
 - Коды выхода: `0` успех, `2` ошибка аргументов/конфигурации (нет входа, модели,
@@ -410,9 +419,13 @@ HTML очищается ammonia, содержит `<meta charset="utf-8">` и `l
 `<stem>_meta.json` добавляется краткий блок `quality`:
 `{"status":"pass|warn|fail","warnings":0,"report":"…_quality.json"}`.
 Значение с низкой уверенностью не заменяется: остаётся оригинал, а причина
-пишется в отчёт. `--quality-report off` отключает файл, `md`/`all` добавляют
-блок «ПРОВЕРКИ» в Markdown/HTML, а `--quality-checks off` оставляет detail-pass,
-но отключает проверки.
+пишется в отчёт. Если включена полнота, в отчёт добавляется блок
+`completeness`: покрытие чернил по страницам, непокрытые области, плотность
+текста, здоровье ответа, проблемы таблиц и пропущенные реквизиты; статус
+верхнего уровня учитывает его, а пути PNG карты покрытия записываются там же.
+`--quality-report off` отключает файл, `md`/`all` добавляют блок «ПРОВЕРКИ» в
+Markdown/HTML, а `--quality-checks off` оставляет detail-pass, но отключает
+проверки.
 
 `--extract-blocks` управляет файлами блоков (по умолчанию `none`):
 

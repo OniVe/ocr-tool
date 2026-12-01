@@ -373,6 +373,47 @@ impl FromStr for DetailOnCpu {
     }
 }
 
+/// Exit-code policy for quality results (CLI only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FailOnQuality {
+    #[default]
+    Off,
+    Warn,
+    Fail,
+}
+
+impl FailOnQuality {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FailOnQuality::Off => "off",
+            FailOnQuality::Warn => "warn",
+            FailOnQuality::Fail => "fail",
+        }
+    }
+}
+
+impl fmt::Display for FailOnQuality {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for FailOnQuality {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" => Ok(FailOnQuality::Off),
+            "warn" | "warning" => Ok(FailOnQuality::Warn),
+            "fail" | "failed" => Ok(FailOnQuality::Fail),
+            other => Err(format!(
+                "invalid fail-on-quality '{other}' (expected off, warn or fail)"
+            )),
+        }
+    }
+}
+
 /// Quality/detail-pass settings shared by the CLI, GUI and job runner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QualitySettings {
@@ -384,6 +425,12 @@ pub struct QualitySettings {
     pub quality_checks: bool,
     pub quality_report: QualityReportMode,
     pub detail_on_cpu: DetailOnCpu,
+    /// Page coverage/health/table/required-field completeness checks.
+    pub completeness: bool,
+    /// Write the red/green coverage PNGs.
+    pub coverage_image: bool,
+    /// CLI exit-code policy; `off` keeps the historical exit codes.
+    pub fail_on_quality: FailOnQuality,
 }
 
 impl Default for QualitySettings {
@@ -396,6 +443,9 @@ impl Default for QualitySettings {
             quality_checks: true,
             quality_report: QualityReportMode::Json,
             detail_on_cpu: DetailOnCpu::Skip,
+            completeness: true,
+            coverage_image: true,
+            fail_on_quality: FailOnQuality::Off,
         }
     }
 }
@@ -762,6 +812,9 @@ mod tests {
         assert!(settings.quality_checks);
         assert_eq!(settings.quality_report, QualityReportMode::Json);
         assert_eq!(settings.detail_on_cpu, DetailOnCpu::Skip);
+        assert!(settings.completeness);
+        assert!(settings.coverage_image);
+        assert_eq!(settings.fail_on_quality, FailOnQuality::Off);
         assert!(settings.validate().is_ok());
         assert_eq!(settings.extra_scales(), vec![2, 3]);
     }
@@ -804,6 +857,17 @@ mod tests {
 
         assert_eq!("skip".parse::<DetailOnCpu>().unwrap(), DetailOnCpu::Skip);
         assert_eq!("allow".parse::<DetailOnCpu>().unwrap(), DetailOnCpu::Allow);
+
+        assert_eq!("off".parse::<FailOnQuality>().unwrap(), FailOnQuality::Off);
+        assert_eq!(
+            "warn".parse::<FailOnQuality>().unwrap(),
+            FailOnQuality::Warn
+        );
+        assert_eq!(
+            "fail".parse::<FailOnQuality>().unwrap(),
+            FailOnQuality::Fail
+        );
+        assert!(!"strict".parse::<FailOnQuality>().is_ok());
     }
 
     #[test]
