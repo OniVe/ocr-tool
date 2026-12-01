@@ -83,6 +83,7 @@ pub(crate) fn start_session_in(base: PathBuf) -> Result<Session> {
 
     let stamp = now_ms();
     cleanup_legacy_files(&base, stamp);
+    cleanup_legacy_temp_root(stamp);
     cleanup_sessions(&base, stamp);
 
     let pid = std::process::id();
@@ -340,7 +341,27 @@ pub(crate) fn remove_files(paths: &[PathBuf]) -> usize {
 /// touched; symlinks, directories and session folders are skipped. Called once
 /// at startup, after the clipboard root passed the symlink checks.
 pub(crate) fn cleanup_legacy_files(base: &Path, now_ms: u64) -> usize {
-    let Ok(entries) = std::fs::read_dir(base) else {
+    cleanup_root_files(base, now_ms)
+}
+
+/// Best-effort cleanup of the pre-X3 `%TEMP%/ocr-tool/clipboard` folder. The
+/// path is best-effort: a missing directory, a symlink or an unreadable path is
+/// ignored.
+pub(crate) fn cleanup_legacy_temp_root(now_ms: u64) -> usize {
+    cleanup_root_files(
+        &std::env::temp_dir().join("ocr-tool").join("clipboard"),
+        now_ms,
+    )
+}
+
+fn cleanup_root_files(dir: &Path, now_ms: u64) -> usize {
+    let Ok(metadata) = std::fs::symlink_metadata(dir) else {
+        return 0;
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
     let mut removed = 0;
@@ -692,6 +713,41 @@ mod tests {
         assert!(
             symlink_path.exists(),
             "a legacy symlink must never be followed or removed"
+        );
+    }
+
+    #[test]
+    fn cleanup_root_files_cleans_the_pre_x3_temp_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let now = 1_700_000_000_000u64;
+        let old = now - 25 * 60 * 60 * 1000;
+        let old_path = base.join(format!("clipboard-{old}.png"));
+        let fresh = base.join(format!("clipboard-{}.png", now - 60 * 60 * 1000));
+        let foreign = base.join("notes.png");
+        let old_dir = base.join(format!("clipboard-{old}-1.png"));
+        std::fs::write(&old_path, b"x").unwrap();
+        std::fs::write(&fresh, b"x").unwrap();
+        std::fs::write(&foreign, b"x").unwrap();
+        std::fs::create_dir(&old_dir).unwrap();
+
+        #[cfg(unix)]
+        let symlink_path = {
+            use std::os::unix::fs::symlink;
+            let path = base.join(format!("clipboard-{old}-2.png"));
+            symlink(&fresh, &path).unwrap();
+            path
+        };
+
+        assert_eq!(cleanup_root_files(base, now), 1);
+        assert!(!old_path.exists());
+        assert!(fresh.exists(), "a fresh clipboard file is kept");
+        assert!(foreign.exists(), "a foreign file is kept");
+        assert!(old_dir.exists(), "a directory is not a legacy file");
+        #[cfg(unix)]
+        assert!(
+            symlink_path.exists(),
+            "a symlinked legacy file is not followed or removed"
         );
     }
 

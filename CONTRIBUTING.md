@@ -32,8 +32,8 @@ cargo test --workspace
 cargo build --release
 ```
 
-`cargo test --workspace` is the expected baseline (currently 237 tests on
-Windows, 239 on Unix). If your change affects the GUI, include a screenshot or
+`cargo test --workspace` is the expected baseline (currently 239 tests on
+Windows, 241 on Unix). If your change affects the GUI, include a screenshot or
 a short description of the visible result. Do not run the GUI or OCR in CI just
 to prove a docs change.
 

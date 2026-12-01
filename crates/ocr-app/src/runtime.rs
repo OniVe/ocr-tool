@@ -1053,6 +1053,11 @@ mod tests {
             for asset in runtime_assets_for(tag).unwrap() {
                 let size = asset.size.to_string();
                 assert!(
+                    ps1.contains(asset.url),
+                    "fetch-runtime.ps1 is missing the URL pin for {tag}: {}",
+                    asset.url
+                );
+                assert!(
                     ps1.contains(asset.sha256),
                     "fetch-runtime.ps1 is missing the SHA-256 pin for {tag}: {}",
                     asset.url
@@ -1063,6 +1068,15 @@ mod tests {
                     asset.url
                 );
                 if tag != "windows-x64" {
+                    let file = asset.url.rsplit('/').next().unwrap();
+                    // The shell script builds llama URLs from $LLAMA_VERSION;
+                    // compare against its literal template, not the expanded
+                    // runtime URL.
+                    let shell_name = file.replace(LLAMA_BUILD, "$LLAMA_VERSION");
+                    assert!(
+                        sh.contains(&shell_name),
+                        "fetch-runtime.sh is missing the archive name for {tag}: {shell_name}"
+                    );
                     assert!(
                         sh.contains(asset.sha256),
                         "fetch-runtime.sh is missing the SHA-256 pin for {tag}: {}",
