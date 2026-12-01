@@ -157,9 +157,9 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
         "90° влево" => ("90° left", "90° 左"),
         "90° вправо" => ("90° right", "90° 右"),
         "180°" => ("180°", "180°"),
-        "Поворот страницы до OCR: «90° влево» — против часовой стрелки, «90° вправо» — по часовой. Авто определяет боковой скан и поворачивает влево; страницы вверх ногами распознаются осторожно." => (
-            "Page rotation before OCR: “90° left” is counterclockwise, “90° right” is clockwise. Auto detects a sideways scan and rotates it left; upside-down pages are detected conservatively.",
-            "OCR 前页面方向：“90° 左”为逆时针，“90° 右”为顺时针。自动会识别侧向扫描并左转；倒置页面检测较为保守。",
+        "Поворот страницы до OCR: «90° влево» — против часовой стрелки, «90° вправо» — по часовой. Авто определяет только боковой скан и поворачивает влево; перевёрнутую на 180° страницу поверните вручную." => (
+            "Page rotation before OCR: “90° left” is counterclockwise, “90° right” is clockwise. Auto detects only a sideways scan and rotates it left; rotate an upside-down page manually with 180°.",
+            "OCR 前页面方向：“90° 左”为逆时针，“90° 右”为顺时针。自动只识别侧向扫描并左转；倒置页面请手动选择 180°。",
         ),
         "ПЕРВАЯ ПОДГОТОВКА" => ("FIRST-TIME SETUP", "首次准备"),
         "Это разовая загрузка. Документы не отправляются в интернет." => (
@@ -3238,8 +3238,8 @@ fn advanced_grid(app: &mut OcrApp, ui: &mut egui::Ui) {
                 .on_hover_text(tr(
                     app.lang,
                     "Поворот страницы до OCR: «90° влево» — против часовой стрелки, \
-                     «90° вправо» — по часовой. Авто определяет боковой скан и поворачивает \
-                     влево; страницы вверх ногами распознаются осторожно.",
+                     «90° вправо» — по часовой. Авто определяет только боковой скан и \
+                     поворачивает влево; перевёрнутую на 180° страницу поверните вручную.",
                 ));
             egui::ComboBox::from_id_salt("rotation")
                 .selected_text(mono_text(rotation_label(app.lang, app.rotation), 10.0, INK))

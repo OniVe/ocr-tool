@@ -11,9 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Automatic page orientation before OCR. `--rotate auto` (the default) detects
   sideways scans and rotates them 90° counterclockwise; `--rotate
-  none|left|right|180` overrides detection. PDF pages and PNG/JPEG/TIFF/WebP/BMP
-  images use the same path, the GUI has a persisted orientation control, and the
-  applied rotation is logged per page.
+  none|left|right|180` overrides detection. Auto detects only sideways pages:
+  upside-down pages need the manual `180` value. PDF pages and
+  PNG/JPEG/TIFF/WebP/BMP images use the same path, the GUI has a persisted
+  orientation control, and the applied rotation is logged per page.
 
 ### Fixed
 

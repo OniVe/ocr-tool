@@ -13,9 +13,10 @@
 //! 2. grayscale + Otsu threshold (fallback 128) marks ink;
 //! 3. if the variance of per-column ink counts dominates the variance of
 //!    per-row counts, the text lines are vertical and the page is rotated 90°
-//!    counterclockwise;
-//! 4. otherwise the baseline score of horizontal ink bands distinguishes
-//!    upright text (sharp bottom edge) from upside-down text (sharp top edge).
+//!    counterclockwise.
+//!
+//! Auto mode only detects sideways pages. Upside-down (180°) pages are not
+//! guessed; use the manual [`Rotation::Half`] setting for them.
 //!
 //! A manual [`Rotation`] never runs the detector.
 
@@ -26,12 +27,8 @@ use ocr_core::Rotation;
 const MAX_ANALYSIS_SIDE: u32 = 1000;
 /// `col_var > 2.5 * row_var` means vertical text lines.
 const SIDEWAYS_RATIO: f64 = 2.5;
-/// Baseline scores below this are treated as upside down.
-const UPSIDE_DOWN_SCORE: f64 = -0.15;
 /// A page with less ink than this is treated as blank.
 const MIN_INK_FRACTION: f64 = 0.002;
-/// The baseline score needs several text bands to be meaningful.
-const MIN_BANDS: usize = 3;
 
 /// Measurements of one rendered page, exposed for diagnostics and tests.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,10 +37,7 @@ pub struct OrientationStats {
     pub height: u32,
     pub row_variance: f64,
     pub col_variance: f64,
-    /// `(bottom edge - top edge) / top edge` over horizontal ink bands.
-    pub baseline_score: f64,
     pub ink_fraction: f64,
-    pub bands: usize,
 }
 
 /// Apply a concrete rotation. [`Rotation::Auto`] is a no-op here: resolve it
@@ -78,10 +72,10 @@ pub fn orient_image(image: RgbImage, requested: Rotation) -> (RgbImage, Rotation
     }
 }
 
-/// Detect the orientation of a rendered page. Only `None`, `Ccw90` and `Half`
-/// can be returned: auto mode assumes a sideways scan needs the common 90°
+/// Detect the orientation of a rendered page. Only `None` and `Ccw90` can be
+/// returned: auto mode assumes a sideways scan needs the common 90°
 /// counterclockwise correction and leaves the clockwise case to
-/// `--rotate right`.
+/// `--rotate right`. Upside-down pages need the manual `--rotate 180` value.
 pub fn detect_rotation(image: &RgbImage) -> Rotation {
     let stats = analyze_orientation(image);
     if stats.ink_fraction < MIN_INK_FRACTION {
@@ -89,9 +83,6 @@ pub fn detect_rotation(image: &RgbImage) -> Rotation {
     }
     if stats.col_variance > SIDEWAYS_RATIO * stats.row_variance {
         return Rotation::Ccw90;
-    }
-    if stats.bands >= MIN_BANDS && stats.baseline_score < UPSIDE_DOWN_SCORE {
-        return Rotation::Half;
     }
     Rotation::None
 }
@@ -116,16 +107,13 @@ pub fn analyze_orientation(image: &RgbImage) -> OrientationStats {
     let ink_fraction = ink_total as f64 / pixels as f64;
     let row_variance = variance(&rows);
     let col_variance = variance(&columns);
-    let (baseline_score, bands) = baseline_score(&rows);
 
     OrientationStats {
         width,
         height,
         row_variance,
         col_variance,
-        baseline_score,
         ink_fraction,
-        bands,
     }
 }
 
@@ -219,38 +207,6 @@ fn variance(values: &[f64]) -> f64 {
         / values.len() as f64
 }
 
-/// Score the horizontal ink bands of the upright candidate.
-///
-/// Each contiguous band of rows with ink is a text line or a rule. Upright text
-/// starts with a ragged top edge (ascenders, capitals) and ends on a sharp
-/// baseline, so the last row has more ink than the first. Upside-down text
-/// swaps the two. The score is normalised by the top edges so that it does not
-/// depend on the page width:
-///
-/// `sum(bottom_edge - top_edge) / sum(top_edge)`
-fn baseline_score(rows: &[f64]) -> (f64, usize) {
-    let mut top = 0.0;
-    let mut bottom = 0.0;
-    let mut bands = 0usize;
-    let mut y = 0usize;
-    while y < rows.len() {
-        if rows[y] <= 0.0 {
-            y += 1;
-            continue;
-        }
-        let start = y;
-        while y < rows.len() && rows[y] > 0.0 {
-            y += 1;
-        }
-        let end = y - 1;
-        bands += 1;
-        top += rows[start];
-        bottom += rows[end];
-    }
-    let score = if top > 0.0 { (bottom - top) / top } else { 0.0 };
-    (score, bands)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,6 +239,21 @@ mod tests {
         } else {
             image
         }
+    }
+
+    /// A table-like upright page: full-width rules and wide top rows followed
+    /// by narrower bottom rows. The removed baseline heuristic used to
+    /// classify this shape as upside down on real invoices.
+    fn table_like_page() -> RgbImage {
+        let mut image = white(240, 180);
+        for block in 0..3u32 {
+            let y0 = 15 + block * 50;
+            black(&mut image, 20, y0, 220, y0 + 1);
+            black(&mut image, 20, y0 + 5, 220, y0 + 6);
+            black(&mut image, 40, y0 + 6, 180, y0 + 11);
+            black(&mut image, 60, y0 + 11, 120, y0 + 12);
+        }
+        image
     }
 
     #[test]
@@ -340,17 +311,32 @@ mod tests {
     #[test]
     fn upright_text_like_bands_are_not_flipped() {
         let image = text_like_page(200, 150, false);
-        let stats = analyze_orientation(&image);
-        assert!(stats.baseline_score > 0.0, "{stats:?}");
         assert_eq!(detect_rotation(&image), Rotation::None);
     }
 
     #[test]
-    fn upside_down_text_like_bands_are_detected() {
-        let image = text_like_page(200, 150, true);
+    fn upright_band_table_pattern_is_not_rotated() {
+        let image = table_like_page();
         let stats = analyze_orientation(&image);
-        assert!(stats.baseline_score < UPSIDE_DOWN_SCORE, "{stats:?}");
-        assert_eq!(detect_rotation(&image), Rotation::Half);
+        assert!(
+            stats.col_variance <= SIDEWAYS_RATIO * stats.row_variance,
+            "a table page must not look sideways: {stats:?}"
+        );
+        assert_eq!(detect_rotation(&image), Rotation::None);
+    }
+
+    #[test]
+    fn upside_down_text_like_bands_are_left_for_manual_rotation() {
+        let image = text_like_page(200, 150, true);
+        assert_eq!(
+            detect_rotation(&image),
+            Rotation::None,
+            "auto must not guess 180°"
+        );
+        assert_eq!(resolve_rotation(&image, Rotation::Half), Rotation::Half);
+        let (rotated, applied) = orient_image(image, Rotation::Half);
+        assert_eq!(applied, Rotation::Half);
+        assert_eq!((rotated.width(), rotated.height()), (200, 150));
     }
 
     #[test]

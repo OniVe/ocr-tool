@@ -89,8 +89,8 @@ everything runs offline.
 - **PDF and images.** PDF, PNG, JPEG, TIFF, WebP and BMP; pages are rendered with
   PDFium at the chosen DPI.
 - **Orientation.** `--rotate auto` (default) detects sideways scans and rotates
-  them 90° counterclockwise; `right`/`180` handle the opposite direction and
-  upside-down pages.
+  them 90° counterclockwise; use `right` for the opposite direction and the
+  manual `180` for upside-down pages (auto does not guess 180°).
 - **Markdown, HTML and JSON.** Standalone UTF-8 HTML (`lang="ru"`, sanitized with
   ammonia), Markdown with page markers, and layout JSON with bboxes and block
   ids.
@@ -313,8 +313,9 @@ ocr-tool gui
 - `--rotate auto|none|left|right|180` sets page orientation before OCR. `auto`
   (default) detects sideways pages and rotates them 90° counterclockwise
   (`left`); `right` rotates 90° clockwise, `180` flips upside down, and `none`
-  keeps the page as rendered. Manual values skip detection; the applied rotation
-  is logged per page.
+  keeps the page as rendered. Manual values skip detection; auto never guesses
+  180°, so upside-down pages need `180`. The applied rotation is logged per
+  page.
 - Progress is written to **stderr**; the final result (or `--json` report) goes
   to **stdout**. A selected-page list shorter than the document prints
   `page 9/11 (selected 1/3)`, not `page 9/3`.
@@ -504,10 +505,10 @@ typical laptops.
   bbox, not a semantic mask.
 - Fast mode (2048 image tokens) can move table labels one row down. It is a
   speed profile, not a table-fidelity guarantee; review bank details and totals.
-- Auto orientation is aimed at sideways scans and assumes the common 90°
+- Auto orientation detects only sideways scans and assumes the common 90°
   counterclockwise correction. A page scanned the other way needs `--rotate
-  right` (GUI: 90° right); upside-down (180°) detection is conservative and may
-  leave a page unrotated. Auto never crops or deskews.
+  right` (GUI: 90° right); an upside-down page is never auto-detected and needs
+  `--rotate 180` (GUI: 180°). Auto never crops or deskews.
 - `--parallel-pages 2` overlaps requests, not PDF rendering, and needs roughly
   5 GB of VRAM. It does not make a single page faster and may not help on CPU.
   Images (non-PDF inputs) are still processed one at a time.
