@@ -20,8 +20,9 @@ pub use ocr_engine::{
     DEFAULT_IMAGE_MAX_TOKENS, DEFAULT_PARALLEL_PAGES, FAST_IMAGE_MAX_TOKENS, MAX_PARALLEL_PAGES,
 };
 pub use quality::{
-    analyze_document, analyze_first_pass, detail_skip_reason, page_inputs, report_file_name,
-    summary_line, DocumentQuality, PageQuality, PageQualityInput, PageTable, TableReplacement,
+    analyze_document, analyze_first_pass, auto_detail_decision, detail_skip_reason, page_inputs,
+    report_file_name, summary_line, AutoDetailDecision, DocumentQuality, PageQuality,
+    PageQualityInput, PageTable, TableReplacement,
 };
 pub use runtime::{
     download_runtime, runtime_assets, runtime_assets_for, runtime_download_mb, verify_runtime,

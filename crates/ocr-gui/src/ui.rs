@@ -143,9 +143,14 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
             "DETAILED TABLE AND DETAILS CHECK",
             "表格与要件详细检查",
         ),
-        "Выключение мастера не сбрасывает подпункты, но detail-pass не запускается." => (
-            "Turning the master switch off keeps the sub-options but does not run the detail pass.",
-            "关闭主开关不会重置子选项，但不会运行详细检查。",
+        "Авто: detail-pass только при проблемах или нехватке реквизитов; «Всегда» — максимум проверки. Выключение мастера не сбрасывает подпункты." => (
+            "Auto: the detail pass runs only when checks find a problem or requisites are missing; “Always” is maximum validation. Turning the master switch off keeps the sub-options.",
+            "自动：仅当检查发现问题或缺少要件时运行详细检查；“始终”为最大验证。关闭主开关不会重置子选项。",
+        ),
+        "Всегда (максимум проверки)" => ("Always (maximum validation)", "始终（最大验证）"),
+        "Проверять detail-pass на каждой странице с таблицей или шапкой, даже если первый проход чистый." => (
+            "Run the detail pass on every page with a table or header, even when the first pass is clean.",
+            "即使第一次识别没有问题，也对每个含表格或表头的页面运行详细检查。",
         ),
         "Заменять таблицу" => ("Replace the table", "替换表格"),
         "Заменять таблицу в результате, если слияние дало high/medium." => (
@@ -3295,7 +3300,7 @@ fn advanced_grid(app: &mut OcrApp, ui: &mut egui::Ui) {
                     ),
                     tr(
                         app.lang,
-                        "Выключение мастера не сбрасывает подпункты, но detail-pass не запускается.",
+                        "Авто: detail-pass только при проблемах или нехватке реквизитов; «Всегда» — максимум проверки. Выключение мастера не сбрасывает подпункты.",
                     ),
                 ) {
                     app.detail_pass = if detail_enabled {
@@ -3304,6 +3309,25 @@ fn advanced_grid(app: &mut OcrApp, ui: &mut egui::Ui) {
                         DetailPass::Off
                     };
                     app.save_prefs();
+                }
+                if app.detail_pass != DetailPass::Off {
+                    let mut always = app.detail_pass == DetailPass::Always;
+                    if check_row(
+                        ui,
+                        &mut always,
+                        tr(app.lang, "Всегда (максимум проверки)"),
+                        tr(
+                            app.lang,
+                            "Проверять detail-pass на каждой странице с таблицей или шапкой, даже если первый проход чистый.",
+                        ),
+                    ) {
+                        app.detail_pass = if always {
+                            DetailPass::Always
+                        } else {
+                            DetailPass::Auto
+                        };
+                        app.save_prefs();
+                    }
                 }
                 if check_row(
                     ui,

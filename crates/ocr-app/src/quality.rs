@@ -9,10 +9,10 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use ocr_core::{
-    extract_fields, html_table_grid, now_rfc3339, parse_layout_blocks, run_checks, CheckStatus,
-    Confidence, DetailPass, DetailReport, FieldCandidate, FieldKind, FieldReport, LayoutBlock,
-    LogLevel, PageQualityStats, QualityReport, QualitySettings, QualitySummary, Rotation,
-    TableGrid,
+    detect_table_columns, extract_fields, html_table_grid, now_rfc3339, parse_layout_blocks,
+    run_checks, CheckStatus, Confidence, DetailPass, DetailReport, FieldCandidate, FieldKind,
+    FieldReport, LayoutBlock, LogLevel, PageQualityStats, QualityReport, QualitySettings,
+    QualitySummary, Rotation, TableGrid,
 };
 use ocr_engine::OcrServer;
 use ocr_pdf::PdfRenderer;
@@ -109,11 +109,7 @@ pub fn analyze_first_pass(
             regions: Vec::new(),
             requests: 0,
             elapsed_ms: 0,
-            skipped: if settings.detail_pass.enabled() {
-                vec!["detail pass: checks only (multi-scale pass pending)".to_string()]
-            } else {
-                Vec::new()
-            },
+            skipped: Vec::new(),
         },
     );
 
@@ -248,6 +244,19 @@ pub fn analyze_document(
         quality.report.detail_pass.skipped.push(reason.to_string());
         log(LogLevel::Warning, reason.to_string());
         return Ok(quality);
+    }
+    if settings.detail_pass == DetailPass::Auto {
+        let decision = auto_detail_decision(&quality.report, pages);
+        if !decision.needed {
+            let reason = "auto: first-pass checks passed; use always to force";
+            quality.report.detail_pass.skipped.push(reason.to_string());
+            log(LogLevel::Info, reason.to_string());
+            return Ok(quality);
+        }
+        log(
+            LogLevel::Info,
+            format!("auto: detail pass needed ({})", decision.reasons.join("; ")),
+        );
     }
 
     let outcome = match crate::detail::run_detail_pass(
@@ -391,6 +400,109 @@ pub fn unique_block_for_value(blocks: &[LayoutBlock], value: &str) -> Option<usi
     found
 }
 
+/// Whether `--detail-pass auto` should run for this first-pass result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoDetailDecision {
+    pub needed: bool,
+    pub reasons: Vec<String>,
+}
+
+/// `auto` runs only when the first pass needs a second look: a failed/warned
+/// check, a missing critical field, an unparseable table, or a table whose
+/// rows/totals were not recognized.
+pub fn auto_detail_decision(
+    report: &QualityReport,
+    pages: &[PageQualityInput],
+) -> AutoDetailDecision {
+    let mut reasons = Vec::new();
+    for check in &report.checks {
+        if matches!(
+            check.status,
+            CheckStatus::Fail | CheckStatus::Warn | CheckStatus::Skip
+        ) {
+            reasons.push(format!("check {} is {}", check.id, check.status.as_str()));
+        }
+    }
+    if !report.warnings.is_empty() {
+        reasons.push(format!("{} first-pass warning(s)", report.warnings.len()));
+    }
+
+    let has = |kind: FieldKind| report.fields.contains_key(kind.as_str());
+    for (kind, label) in [
+        (FieldKind::SellerInn, "seller INN"),
+        (FieldKind::BuyerInn, "buyer INN"),
+        (FieldKind::InvoiceNumber, "invoice number"),
+        (FieldKind::InvoiceDate, "invoice date"),
+    ] {
+        if !has(kind) {
+            reasons.push(format!("missing {label}"));
+        }
+    }
+    for (inn_kind, kpp_kind, label) in [
+        (FieldKind::SellerInn, FieldKind::SellerKpp, "seller KPP"),
+        (FieldKind::BuyerInn, FieldKind::BuyerKpp, "buyer KPP"),
+    ] {
+        if let Some(inn) = report.fields.get(inn_kind.as_str()) {
+            let digits = inn.value.chars().filter(|ch| ch.is_ascii_digit()).count();
+            if digits == 10 && !has(kpp_kind) {
+                reasons.push(format!("missing {label}"));
+            }
+        }
+    }
+
+    let mut table_index = 0usize;
+    for page in pages {
+        for block in &page.blocks {
+            if !block.label.eq_ignore_ascii_case("table") {
+                continue;
+            }
+            let Some(grid) = html_table_grid(&block.content) else {
+                reasons.push(format!(
+                    "page {}: Table block is not parseable",
+                    page.page_number
+                ));
+                continue;
+            };
+            let columns = detect_table_columns(&grid);
+            let prefix = if table_index == 0 {
+                "table".to_string()
+            } else {
+                format!("table_{}", table_index + 1)
+            };
+            table_index += 1;
+            let Some(columns) = columns else {
+                continue;
+            };
+            let row_prefix = format!("{prefix}_row_");
+            let has_rows = report
+                .checks
+                .iter()
+                .any(|check| check.id.starts_with(&row_prefix));
+            let has_total = report
+                .checks
+                .iter()
+                .any(|check| check.id == format!("{prefix}_total"));
+            if !has_rows {
+                reasons.push(format!(
+                    "page {}: table rows not recognized",
+                    page.page_number
+                ));
+            }
+            if !has_total && columns.total.is_some() {
+                reasons.push(format!(
+                    "page {}: table totals not recognized",
+                    page.page_number
+                ));
+            }
+        }
+    }
+
+    AutoDetailDecision {
+        needed: !reasons.is_empty(),
+        reasons,
+    }
+}
+
 /// The detail pass is skipped on CPU unless explicitly allowed.
 pub fn detail_skip_reason(
     settings: &QualitySettings,
@@ -417,6 +529,129 @@ mod tests {
             content: format!("<p>{text}</p>"),
             text: text.to_string(),
         }
+    }
+
+    fn table_block(index: usize, html: &str) -> LayoutBlock {
+        LayoutBlock {
+            bbox: [0, index as u32 * 20, 100, index as u32 * 20 + 20],
+            label: "Table".to_string(),
+            content: html.to_string(),
+            text: ocr_core::html_to_text(html),
+        }
+    }
+
+    const INVOICE_TABLE: &str = r#"<table>
+      <thead><tr><th>Код товара</th><th>Наименование</th><th>Количество</th><th>Цена</th><th>Стоимость без налога</th><th>Налоговая ставка</th><th>Сумма налога</th><th>Стоимость с налогом</th></tr></thead>
+      <tbody>
+        <tr><td>00-00000091</td><td>Услуга</td><td>1,000</td><td>601 505.00</td><td>601 505.00</td><td>5%</td><td>30 075.25</td><td>631 580.25</td></tr>
+        <tr><td colspan="4">Всего к оплате</td><td>601 505.00</td><td></td><td>30 075.25</td><td>631 580.25</td></tr>
+      </tbody>
+    </table>"#;
+
+    fn auto_pages(include_buyer_inn: bool) -> Vec<PageQualityInput> {
+        let mut blocks = vec![
+            block(0, "Text", "Продавец: ООО \"Ромашка\""),
+            block(1, "Text", "ИНН/КПП продавца 7701304585/771701001"),
+            block(2, "Text", "Покупатель: ООО \"Лютик\""),
+            block(3, "Text", "Счет-фактура № 47 от 30.09.2026"),
+        ];
+        if include_buyer_inn {
+            blocks.push(block(4, "Text", "ИНН/КПП покупателя 3808156861/380843001"));
+        }
+        blocks.push(table_block(5, INVOICE_TABLE));
+        vec![PageQualityInput {
+            page_number: 1,
+            source_index: 0,
+            rotation: ocr_core::Rotation::None,
+            width: 1000,
+            height: 1400,
+            blocks,
+        }]
+    }
+
+    #[test]
+    fn auto_runs_only_when_the_first_pass_needs_a_second_look() {
+        let pages = auto_pages(true);
+        let quality = analyze_first_pass("scan.pdf", &pages, &QualitySettings::default(), 192);
+        let decision = auto_detail_decision(&quality.report, &pages);
+        assert!(!decision.needed, "{:?}", decision.reasons);
+
+        let missing = auto_pages(false);
+        let quality = analyze_first_pass("scan.pdf", &missing, &QualitySettings::default(), 192);
+        let decision = auto_detail_decision(&quality.report, &missing);
+        assert!(decision.needed);
+        assert!(decision
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("buyer INN")));
+
+        let mut failed = auto_pages(true);
+        failed[0].blocks.retain(|block| block.label != "Table");
+        failed[0].blocks.push(table_block(
+            5,
+            &INVOICE_TABLE.replace(
+                "<td>30 075.25</td><td>631 580.25</td>",
+                "<td>30 075.35</td><td>631 580.25</td>",
+            ),
+        ));
+        let quality = analyze_first_pass("scan.pdf", &failed, &QualitySettings::default(), 192);
+        let decision = auto_detail_decision(&quality.report, &failed);
+        assert!(decision.needed);
+        assert!(decision
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("fail")));
+    }
+
+    #[test]
+    fn auto_table_indices_skip_non_financial_tables() {
+        let mut pages = auto_pages(true);
+        let table_position = pages[0].blocks.len() - 1;
+        pages[0].blocks.insert(
+            table_position,
+            table_block(9, "<table><tr><td>Примечание</td></tr></table>"),
+        );
+        let quality = analyze_first_pass("scan.pdf", &pages, &QualitySettings::default(), 192);
+        let decision = auto_detail_decision(&quality.report, &pages);
+        assert!(!decision.needed, "{:?}", decision.reasons);
+    }
+
+    #[test]
+    fn auto_still_runs_for_an_unparseable_or_incomplete_table() {
+        let mut pages = auto_pages(true);
+        pages[0].blocks.retain(|block| block.label != "Table");
+        pages[0].blocks.push(block(5, "Table", "not a table"));
+        let quality = analyze_first_pass("scan.pdf", &pages, &QualitySettings::default(), 192);
+        let decision = auto_detail_decision(&quality.report, &pages);
+        assert!(decision.needed);
+        assert!(decision
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("not parseable")));
+    }
+
+    #[test]
+    fn auto_does_not_require_a_kpp_for_a_twelve_digit_entrepreneur() {
+        let mut pages = auto_pages(true);
+        pages[0].blocks.retain(|block| {
+            !block.text.contains("7701304585") && !block.text.contains("3808156861")
+        });
+        pages[0]
+            .blocks
+            .push(block(6, "Text", "ИНН/КПП продавца 381806162946"));
+        pages[0]
+            .blocks
+            .push(block(7, "Text", "ИНН/КПП покупателя 3808156861/380843001"));
+        let quality = analyze_first_pass("scan.pdf", &pages, &QualitySettings::default(), 192);
+        let decision = auto_detail_decision(&quality.report, &pages);
+        assert!(
+            !decision
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("seller KPP")),
+            "{:?}",
+            decision.reasons
+        );
     }
 
     fn sample_pages() -> Vec<PageQualityInput> {
@@ -448,7 +683,7 @@ mod tests {
         );
         assert_eq!(quality.report.detail_pass.requests, 0);
         assert!(quality.report.detail_pass.enabled);
-        assert!(!quality.report.detail_pass.skipped.is_empty());
+        assert!(quality.report.detail_pass.skipped.is_empty());
         assert_eq!(quality.report.fields["seller_inn"].value, "7701304585");
         assert!(quality
             .report

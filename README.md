@@ -320,8 +320,11 @@ ocr-tool gui
   keeps the page as rendered. Manual values skip detection; auto never guesses
   180°, so upside-down pages need `180`. The applied rotation is logged per
   page.
-- `--detail-pass auto` (default) adds a multi-scale pass over table and header
-  regions; `off` makes no extra requests. `--detail-scales 2,3` sets DPI
+- `--detail-pass auto` (default) is conditional: it runs only when the first
+  pass has a failed/warned check, a missing critical requisite, or an
+  unparseable/incomplete table; otherwise it skips with a reason and makes no
+  extra requests. `always` forces the multi-scale pass over every table/header
+  region (maximum validation), and `off` disables it entirely. `--detail-scales 2,3` sets DPI
   multipliers (capped at 600 dpi), `--detail-max-requests 6` caps extra requests
   per page, and `--detail-apply all|table|header|report` controls whether
   high/medium-confidence values may replace the table, the header, both or

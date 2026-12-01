@@ -136,7 +136,8 @@ struct OcrArgs {
     #[arg(long)]
     json: bool,
 
-    /// Multi-scale detail pass: auto (pages with a table/header), always or off
+    /// Multi-scale detail pass: auto (only when first-pass checks need it),
+    /// always (maximum validation) or off
     #[arg(
         long,
         default_value = "auto",
