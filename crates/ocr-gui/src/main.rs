@@ -318,9 +318,10 @@ struct OcrApp {
     /// Shift state captured when Insert went down: Shift+Insert may release
     /// Shift before Insert, so the release modifier cannot be trusted alone.
     insert_shift: bool,
-    /// Set briefly after egui-winit turns Ctrl+Insert into `Event::Copy`/`Cut`;
-    /// the following Insert release must not be mistaken for Shift+Insert.
-    suppress_insert_until: Option<Instant>,
+    /// Set by egui-winit's Ctrl+Insert translation into `Event::Copy`/`Cut`;
+    /// cleared by any delivered key press. The following Insert release must
+    /// only be suppressed while this flag is still set.
+    suppress_insert_release: bool,
     /// PNGs written by clipboard pastes in this session; removed on `Drop`.
     pasted: Vec<PathBuf>,
     /// Folder for pasted PNGs: this instance's private session in the real GUI.
@@ -515,7 +516,7 @@ impl OcrApp {
             v_key_down: false,
             insert_down: false,
             insert_shift: false,
-            suppress_insert_until: None,
+            suppress_insert_release: false,
             pasted: Vec::new(),
             clipboard_dir: clipboard::base_dir(),
             clipboard_lock: None,
@@ -1812,16 +1813,16 @@ impl eframe::App for OcrApp {
     /// release order does not matter: X11 may deliver the Ctrl release before
     /// the V release, so the detector must not require `modifiers.command` on
     /// the V release. Focus loss resets the tracked key state. Ctrl+Insert is
-    /// turned into `Event::Copy`/`Cut` by egui-winit; a short suppression flag
-    /// keeps the following Insert release from pasting. No clipboard access
-    /// and no status changes happen here.
+    /// turned into `Event::Copy`/`Cut` by egui-winit; the flag is cleared by
+    /// any delivered key press and keeps the following Insert release from
+    /// pasting. No clipboard access and no status changes happen here.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let paste = paste_release_detected(
             &raw_input.events,
             &mut self.v_key_down,
             &mut self.insert_down,
             &mut self.insert_shift,
-            &mut self.suppress_insert_until,
+            &mut self.suppress_insert_release,
         );
         if paste && !ctx.wants_keyboard_input() {
             self.paste_requested = true;
@@ -1992,16 +1993,16 @@ fn paste_release_detected(
     v_key_down: &mut bool,
     insert_down: &mut bool,
     insert_shift: &mut bool,
-    suppress_insert_until: &mut Option<Instant>,
+    suppress_insert_release: &mut bool,
 ) -> bool {
     let mut paste = false;
     for event in events {
         match event {
             egui::Event::Copy | egui::Event::Cut => {
                 // egui-winit translates Ctrl+Insert into Copy/Cut and swallows
-                // the Insert press. Remember the release that belongs to this
-                // shortcut so it is not treated as Shift+Insert.
-                *suppress_insert_until = Some(Instant::now() + Duration::from_millis(300));
+                // the Insert press. Suppress exactly the following Insert
+                // release; any delivered key press clears the flag first.
+                *suppress_insert_release = true;
             }
             egui::Event::WindowFocused(false) => {
                 // Focus loss can swallow the matching release; a stale press
@@ -2009,7 +2010,7 @@ fn paste_release_detected(
                 *v_key_down = false;
                 *insert_down = false;
                 *insert_shift = false;
-                *suppress_insert_until = None;
+                *suppress_insert_release = false;
             }
             egui::Event::Key {
                 key,
@@ -2017,7 +2018,10 @@ fn paste_release_detected(
                 modifiers,
                 ..
             } => match (*key, *pressed) {
-                (egui::Key::V, true) => *v_key_down = true,
+                (egui::Key::V, true) => {
+                    *v_key_down = true;
+                    *suppress_insert_release = false;
+                }
                 (egui::Key::V, false) => {
                     // No matching press means the press was swallowed by
                     // egui-winit because it was an image paste (Ctrl+V), not a
@@ -2028,22 +2032,27 @@ fn paste_release_detected(
                     *v_key_down = false;
                 }
                 (egui::Key::Insert, true) => {
+                    // A delivered Insert press is a real Insert/Shift+Insert,
+                    // not the swallowed Ctrl+Insert that produced Copy/Cut.
+                    *suppress_insert_release = false;
                     *insert_down = true;
                     *insert_shift = modifiers.shift;
+                }
+                (_, true) => {
+                    // Any other delivered key press (for example a modifier
+                    // arriving as a key event) means the Copy/Cut no longer
+                    // owns the upcoming Insert release.
+                    *suppress_insert_release = false;
                 }
                 (egui::Key::Insert, false) => {
                     // A swallowed press means egui-winit handled Shift+Insert
                     // itself. A delivered press only pastes when Shift was
                     // held at press time, even if it was released before
-                    // Insert. A recent Copy/Cut (Ctrl+Insert) suppresses the
+                    // Insert. A still-set Copy/Cut flag suppresses the
                     // release entirely.
-                    let suppressed = suppress_insert_until
-                        .take()
-                        .is_some_and(|deadline| Instant::now() <= deadline);
-                    if !suppressed
-                        && cfg!(target_os = "windows")
-                        && (!*insert_down || *insert_shift)
-                    {
+                    if *suppress_insert_release {
+                        *suppress_insert_release = false;
+                    } else if cfg!(target_os = "windows") && (!*insert_down || *insert_shift) {
                         paste = true;
                     }
                     *insert_down = false;
@@ -3334,7 +3343,7 @@ mod tests {
         v: bool,
         insert_down: bool,
         insert_shift: bool,
-        suppress_insert_until: Option<Instant>,
+        suppress_insert_release: bool,
     }
 
     impl KeyState {
@@ -3344,7 +3353,7 @@ mod tests {
                 &mut self.v,
                 &mut self.insert_down,
                 &mut self.insert_shift,
-                &mut self.suppress_insert_until,
+                &mut self.suppress_insert_release,
             )
         }
     }
@@ -3392,12 +3401,12 @@ mod tests {
             v: true,
             insert_down: true,
             insert_shift: true,
-            suppress_insert_until: Some(Instant::now()),
+            suppress_insert_release: true,
         };
 
         assert!(!keys.detect(&[egui::Event::WindowFocused(false)]));
         assert!(!keys.v && !keys.insert_down && !keys.insert_shift);
-        assert!(keys.suppress_insert_until.is_none());
+        assert!(!keys.suppress_insert_release);
         assert!(
             keys.detect(&[key_event(egui::Key::V, false, egui::Modifiers::NONE)]),
             "after focus loss a lone V release is an image paste again"
@@ -3446,6 +3455,34 @@ mod tests {
                 "Ctrl+Insert (Copy/Cut) must not paste"
             );
         }
+    }
+
+    #[test]
+    fn shift_insert_after_copy_pastes() {
+        if cfg!(target_os = "windows") {
+            let mut keys = KeyState::default();
+            assert!(
+                keys.detect(&[
+                    egui::Event::Copy,
+                    // egui has no modifier-only Key event; a key press carrying
+                    // Shift models the delivered Shift/Ctrl press that clears
+                    // the Copy suppression.
+                    key_event(egui::Key::Space, true, egui::Modifiers::SHIFT),
+                    key_event(egui::Key::Insert, false, egui::Modifiers::NONE),
+                ]),
+                "a delivered key press after Copy must let Shift+Insert paste"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_insert_after_copy_does_not_paste() {
+        let mut keys = KeyState::default();
+        assert!(!keys.detect(&[
+            egui::Event::Copy,
+            key_event(egui::Key::Insert, true, egui::Modifiers::NONE),
+            key_event(egui::Key::Insert, false, egui::Modifiers::NONE),
+        ]));
     }
 
     #[test]

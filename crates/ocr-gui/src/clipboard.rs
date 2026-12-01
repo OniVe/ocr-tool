@@ -348,17 +348,32 @@ pub(crate) fn cleanup_legacy_files(base: &Path, now_ms: u64) -> usize {
 /// path is best-effort: a missing directory, a symlink or an unreadable path is
 /// ignored.
 pub(crate) fn cleanup_legacy_temp_root(now_ms: u64) -> usize {
-    cleanup_root_files(
-        &std::env::temp_dir().join("ocr-tool").join("clipboard"),
-        now_ms,
-    )
+    cleanup_legacy_temp_root_in(&std::env::temp_dir().join("ocr-tool"), now_ms)
+}
+
+/// Testable core of [`cleanup_legacy_temp_root`]. Checks both the `ocr-tool`
+/// root and its `clipboard` child for symlinks or non-directories before
+/// touching any entry.
+pub(crate) fn cleanup_legacy_temp_root_in(root: &Path, now_ms: u64) -> usize {
+    if !is_safe_dir(root) {
+        return 0;
+    }
+    let base = root.join("clipboard");
+    if !is_safe_dir(&base) {
+        return 0;
+    }
+    cleanup_root_files(&base, now_ms)
+}
+
+fn is_safe_dir(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => !metadata.file_type().is_symlink() && metadata.is_dir(),
+        Err(_) => false,
+    }
 }
 
 fn cleanup_root_files(dir: &Path, now_ms: u64) -> usize {
-    let Ok(metadata) = std::fs::symlink_metadata(dir) else {
-        return 0;
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    if !is_safe_dir(dir) {
         return 0;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -749,6 +764,63 @@ mod tests {
             symlink_path.exists(),
             "a symlinked legacy file is not followed or removed"
         );
+    }
+
+    #[test]
+    fn cleanup_legacy_temp_root_checks_parent_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = 1_700_000_000_000u64;
+        let old_ts = now - 25 * 60 * 60 * 1000;
+
+        let root = tmp.path().join("ocr-tool");
+        let base = root.join("clipboard");
+        std::fs::create_dir_all(&base).unwrap();
+        let old = base.join(format!("clipboard-{old_ts}.png"));
+        let fresh = base.join(format!("clipboard-{}.png", now - 60 * 60 * 1000));
+        let foreign = base.join("notes.png");
+        std::fs::write(&old, b"x").unwrap();
+        std::fs::write(&fresh, b"x").unwrap();
+        std::fs::write(&foreign, b"x").unwrap();
+
+        assert_eq!(cleanup_legacy_temp_root_in(&root, now), 1);
+        assert!(!old.exists());
+        assert!(fresh.exists(), "a fresh temp-root clipboard file is kept");
+        assert!(foreign.exists(), "a foreign temp-root file is kept");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            // A symlinked clipboard child must be skipped.
+            let target = tmp.path().join("target-clipboard");
+            std::fs::create_dir_all(&target).unwrap();
+            let target_old = target.join(format!("clipboard-{old_ts}.png"));
+            std::fs::write(&target_old, b"x").unwrap();
+            let linked_base_root = tmp.path().join("ocr-tool-linked-base");
+            std::fs::create_dir_all(&linked_base_root).unwrap();
+            symlink(&target, &linked_base_root.join("clipboard")).unwrap();
+            assert_eq!(
+                cleanup_legacy_temp_root_in(&linked_base_root, now),
+                0,
+                "a symlinked clipboard child must be skipped"
+            );
+            assert!(target_old.exists());
+
+            // A symlinked ocr-tool root must be skipped as well.
+            let real_root = tmp.path().join("real-root");
+            let real_base = real_root.join("clipboard");
+            std::fs::create_dir_all(&real_base).unwrap();
+            let real_old = real_base.join(format!("clipboard-{old_ts}.png"));
+            std::fs::write(&real_old, b"x").unwrap();
+            let linked_root = tmp.path().join("linked-root");
+            symlink(&real_root, &linked_root).unwrap();
+            assert_eq!(
+                cleanup_legacy_temp_root_in(&linked_root, now),
+                0,
+                "a symlinked ocr-tool root must be skipped"
+            );
+            assert!(real_old.exists());
+        }
     }
 
     #[test]
