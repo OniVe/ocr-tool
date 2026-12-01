@@ -164,22 +164,49 @@ pub struct PageQualityStats {
     pub fields: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct QualityReport {
     pub schema: String,
     pub source: String,
     pub generated_at: String,
     pub detail_pass: DetailReport,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub pages: Vec<PageQualityStats>,
     #[serde(default)]
     pub fields: BTreeMap<String, FieldReport>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub tables: Vec<TableReport>,
     #[serde(default)]
     pub checks: Vec<QualityCheck>,
     #[serde(default)]
     pub warnings: Vec<String>,
+}
+
+impl Serialize for QualityReport {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("QualityReport", 10)?;
+        state.serialize_field("schema", &self.schema)?;
+        state.serialize_field("source", &self.source)?;
+        state.serialize_field("generated_at", &self.generated_at)?;
+        // Computed, never stored: the report file carries the same status as
+        // `_meta.json` and cannot drift from the checks it summarizes.
+        state.serialize_field("status", &self.status())?;
+        state.serialize_field("detail_pass", &self.detail_pass)?;
+        if !self.pages.is_empty() {
+            state.serialize_field("pages", &self.pages)?;
+        }
+        state.serialize_field("fields", &self.fields)?;
+        if !self.tables.is_empty() {
+            state.serialize_field("tables", &self.tables)?;
+        }
+        state.serialize_field("checks", &self.checks)?;
+        state.serialize_field("warnings", &self.warnings)?;
+        state.end()
+    }
 }
 
 impl QualityReport {
@@ -367,9 +394,19 @@ mod tests {
         let report = sample();
         let value = serde_json::to_value(&report).unwrap();
         assert_eq!(value["schema"], QUALITY_JSON_SCHEMA);
+        assert_eq!(value["status"], "pass");
         assert_eq!(value["fields"]["seller_inn"]["valid"], true);
         assert_eq!(value["fields"]["seller_inn"]["confidence"], "high");
         assert_eq!(value["detail_pass"]["mode"], "auto");
         assert_eq!(value["checks"][0]["status"], "pass");
+    }
+
+    #[test]
+    fn serialized_status_follows_checks_and_warnings() {
+        let mut report = sample();
+        report.warnings.push("review".to_string());
+        assert_eq!(serde_json::to_value(&report).unwrap()["status"], "warn");
+        report.checks[0].status = CheckStatus::Fail;
+        assert_eq!(serde_json::to_value(&report).unwrap()["status"], "fail");
     }
 }

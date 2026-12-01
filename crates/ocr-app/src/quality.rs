@@ -232,16 +232,12 @@ pub fn analyze_document(
     let mut quality = analyze_first_pass(&file.display().to_string(), pages, settings, base_dpi);
 
     if !settings.detail_pass.enabled() {
-        quality
-            .report
-            .detail_pass
-            .skipped
-            .push("detail pass is off".to_string());
+        mark_detail_skipped(&mut quality.report, "detail pass is off");
         return Ok(quality);
     }
     if cpu_only && settings.detail_on_cpu == ocr_core::DetailOnCpu::Skip {
         let reason = "detail pass skipped on CPU (use --detail-on-cpu allow to enable)";
-        quality.report.detail_pass.skipped.push(reason.to_string());
+        mark_detail_skipped(&mut quality.report, reason);
         log(LogLevel::Warning, reason.to_string());
         return Ok(quality);
     }
@@ -249,7 +245,7 @@ pub fn analyze_document(
         let decision = auto_detail_decision(&quality.report, pages);
         if !decision.needed {
             let reason = "auto: first-pass checks passed; use always to force";
-            quality.report.detail_pass.skipped.push(reason.to_string());
+            mark_detail_skipped(&mut quality.report, reason);
             log(LogLevel::Info, reason.to_string());
             return Ok(quality);
         }
@@ -278,7 +274,7 @@ pub fn analyze_document(
         Ok(outcome) => outcome,
         Err(error) => {
             let reason = format!("detail pass failed; first-pass checks kept: {error:#}");
-            quality.report.detail_pass.skipped.push(reason.clone());
+            mark_detail_skipped(&mut quality.report, &reason);
             log(LogLevel::Warning, reason);
             return Ok(quality);
         }
@@ -398,6 +394,11 @@ pub fn unique_block_for_value(blocks: &[LayoutBlock], value: &str) -> Option<usi
         }
     }
     found
+}
+
+/// Record a real skip reason; reports never inherit the old Stage 1a seed.
+pub fn mark_detail_skipped(report: &mut QualityReport, reason: &str) {
+    report.detail_pass.skipped.push(reason.to_string());
 }
 
 /// Whether `--detail-pass auto` should run for this first-pass result.
@@ -601,6 +602,50 @@ mod tests {
             .reasons
             .iter()
             .any(|reason| reason.contains("fail")));
+    }
+
+    #[test]
+    fn skip_reasons_do_not_include_the_old_stage1a_pending_line() {
+        let pages = auto_pages(true);
+        let off = QualitySettings {
+            detail_pass: DetailPass::Off,
+            ..QualitySettings::default()
+        };
+        let mut off_quality = analyze_first_pass("scan.pdf", &pages, &off, 192);
+        assert!(off_quality.report.detail_pass.skipped.is_empty());
+        mark_detail_skipped(&mut off_quality.report, "detail pass is off");
+        assert!(off_quality
+            .report
+            .detail_pass
+            .skipped
+            .iter()
+            .any(|reason| reason == "detail pass is off"));
+        assert!(!off_quality
+            .report
+            .detail_pass
+            .skipped
+            .iter()
+            .any(|reason| reason.contains("multi-scale pass pending")));
+
+        let mut auto_quality =
+            analyze_first_pass("scan.pdf", &pages, &QualitySettings::default(), 192);
+        assert!(auto_quality.report.detail_pass.skipped.is_empty());
+        mark_detail_skipped(
+            &mut auto_quality.report,
+            "auto: first-pass checks passed; use always to force",
+        );
+        assert!(auto_quality
+            .report
+            .detail_pass
+            .skipped
+            .iter()
+            .any(|reason| reason.contains("auto: first-pass checks passed")));
+        assert!(!auto_quality
+            .report
+            .detail_pass
+            .skipped
+            .iter()
+            .any(|reason| reason.contains("multi-scale pass pending")));
     }
 
     #[test]
