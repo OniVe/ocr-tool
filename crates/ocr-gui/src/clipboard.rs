@@ -83,7 +83,11 @@ pub(crate) fn start_session_in(base: PathBuf) -> Result<Session> {
 
     let stamp = now_ms();
     cleanup_legacy_files(&base, stamp);
-    cleanup_legacy_temp_root(stamp);
+    // Tests call `start_session_in` with temporary bases; never touch the
+    // developer's real %TEMP% from a test. The helper above is tested directly.
+    if !cfg!(test) {
+        cleanup_legacy_temp_root(stamp);
+    }
     cleanup_sessions(&base, stamp);
 
     let pid = std::process::id();

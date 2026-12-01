@@ -2044,6 +2044,12 @@ fn paste_release_detected(
                     // owns the upcoming Insert release.
                     *suppress_insert_release = false;
                 }
+                (egui::Key::C | egui::Key::X, false) => {
+                    // Ctrl+C/Ctrl+X deliver their letter release after
+                    // Event::Copy/Cut; that release identifies a real copy/cut,
+                    // not Ctrl+Insert, so a later Shift+Insert may paste.
+                    *suppress_insert_release = false;
+                }
                 (egui::Key::Insert, false) => {
                     // A swallowed press means egui-winit handled Shift+Insert
                     // itself. A delivered press only pastes when Shift was
@@ -3458,19 +3464,31 @@ mod tests {
     }
 
     #[test]
-    fn shift_insert_after_copy_pastes() {
+    fn ctrl_c_then_shift_insert_pastes() {
         if cfg!(target_os = "windows") {
             let mut keys = KeyState::default();
             assert!(
                 keys.detect(&[
                     egui::Event::Copy,
-                    // egui has no modifier-only Key event; a key press carrying
-                    // Shift models the delivered Shift/Ctrl press that clears
-                    // the Copy suppression.
-                    key_event(egui::Key::Space, true, egui::Modifiers::SHIFT),
-                    key_event(egui::Key::Insert, false, egui::Modifiers::NONE),
+                    key_event(egui::Key::C, false, egui::Modifiers::NONE),
+                    key_event(egui::Key::Insert, false, egui::Modifiers::SHIFT),
                 ]),
-                "a delivered key press after Copy must let Shift+Insert paste"
+                "the C release after Copy must clear suppression for Shift+Insert"
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_x_then_shift_insert_pastes() {
+        if cfg!(target_os = "windows") {
+            let mut keys = KeyState::default();
+            assert!(
+                keys.detect(&[
+                    egui::Event::Cut,
+                    key_event(egui::Key::X, false, egui::Modifiers::NONE),
+                    key_event(egui::Key::Insert, false, egui::Modifiers::SHIFT),
+                ]),
+                "the X release after Cut must clear suppression for Shift+Insert"
             );
         }
     }
