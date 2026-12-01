@@ -2150,8 +2150,8 @@ fn documents_window(app: &mut OcrApp, ui: &mut egui::Ui) {
         drop_zone(app, ui);
         ui.add_space(6.0);
         // PASTE lives on its own row directly under the drop zone. The
-        // documents toolbar below keeps ADD FILES / ADD FOLDER / CLEAR on one
-        // line even at the 1000 px minimum window width.
+        // documents toolbar below wraps at the 1000 px minimum width instead
+        // of clipping CLEAR; at 1180 px it stays on one line.
         ui.horizontal(|ui| {
             let can_edit = !app.running;
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -2168,7 +2168,7 @@ fn documents_window(app: &mut OcrApp, ui: &mut egui::Ui) {
             }
         });
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let can_edit = !app.running;
             ui.spacing_mut().item_spacing.x = 6.0;
             if pixel_button(
