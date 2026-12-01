@@ -210,9 +210,13 @@ jobs:
                 lead = 0
                 while (lead < 4 && substr(line, lead + 1, 1) == " ") lead++
                 body = substr(line, lead + 1)
-                if (lead <= 3 && substr(body, 1, 3) == fence) {
+                run = 0
+                while (substr(body, run + 1, 1) == fence_char) run++
+                rest = substr(body, run + 1)
+                if (lead <= 3 && run >= fence_len && rest !~ /[^[:blank:]]/) {
                   in_fence = 0
-                  fence = ""
+                  fence_char = ""
+                  fence_len = 0
                 }
                 next
               }
@@ -239,10 +243,14 @@ jobs:
               lead = 0
               while (lead < 4 && substr(line, lead + 1, 1) == " ") lead++
               body = substr(line, lead + 1)
-              if (lead <= 3 && (substr(body, 1, 3) == "```" || substr(body, 1, 3) == "~~~")) {
-                in_fence = 1
-                fence = substr(body, 1, 3)
-                next
+              if (lead <= 3 && (substr(body, 1, 1) == "`" || substr(body, 1, 1) == "~")) {
+                fence_char = substr(body, 1, 1)
+                fence_len = 0
+                while (substr(body, fence_len + 1, 1) == fence_char) fence_len++
+                if (fence_len >= 3) {
+                  in_fence = 1
+                  next
+                }
               }
 
               for (i = 0; i < 3 && substr(line, 1, 1) == " "; i++) line = substr(line, 2)

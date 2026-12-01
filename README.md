@@ -111,8 +111,8 @@ everything runs offline.
 
 Version **0.2.0**. Locally built and tested on **Windows 11 x64**, Rust 1.99
 MSVC, NVIDIA RTX 3060 12 GB (Vulkan build), llama.cpp **b12535**, PDFium
-**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. The **243**
-workspace tests pass on Windows (**245** on Unix: two platform-only tests);
+**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. The **245**
+workspace tests pass on Windows (**247** on Unix: two platform-only tests);
 Linux and macOS are covered by the CI matrix
 (`.github/workflows/ci.yml`), not local hardware. The v0.2.0 archives are
 **unsigned**, but ship with `SHA256SUMS` and GitHub build provenance
@@ -623,7 +623,7 @@ wall yet — every PR is listed in the repository history.
 
 ```bash
 cargo fmt --all -- --check
-cargo test --workspace   # 243 tests (245 on Unix)
+cargo test --workspace   # 245 tests (247 on Unix)
 cargo build --release
 ```
 

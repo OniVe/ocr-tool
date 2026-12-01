@@ -126,8 +126,12 @@ if (!composeScript.includes("awk -v v=\"$version\"")) {
 if (!composeScript.includes("in_fence") || !composeScript.includes("in_comment")) {
   fail("release body gate must ignore fenced code and HTML comments");
 }
-if (!composeScript.includes("fence = substr(body, 1, 3)")) {
-  fail("release body gate must remember the opening fence marker");
+if (
+  !composeScript.includes("fence_char = substr(body, 1, 1)") ||
+  !composeScript.includes("fence_len = 0") ||
+  !composeScript.includes("run >= fence_len")
+) {
+  fail("release body gate must remember the opening fence marker and length");
 }
 if (!composeScript.includes('index(line, "## [" v "]") == 1')) {
   fail("release body gate must match the heading at the start of the line");
@@ -152,7 +156,12 @@ for (const body of [
   "## [0.2.0]\n",
   "## [0.2.0](https://example.test)\n",
   "   ## [0.2.0]\n",
+  "## [0.2.0]\r\n",
   "```\n~~~\n```\n## [0.2.0]\n",
+  "````\n```\n````\n## [0.2.0]\n",
+  "`````\n````\n`````\n## [0.2.0]\n",
+  "````\n~~~\n````\n## [0.2.0]\n",
+  "````\n````   \n## [0.2.0]\n",
 ]) {
   if (releaseBodyGate(body) !== 0) {
     fail(`release gate rejected a valid H2 heading: ${JSON.stringify(body)}`);
@@ -168,6 +177,11 @@ for (const body of [
   "<!-- ## [0.2.0] -->\n",
   "    ## [0.2.0]\n",
   "```\n~~~\n## [0.2.0]\n```\n",
+  "````\n```\n## [0.2.0]\n```\n````\n",
+  "`````\n````\n## [0.2.0]\n`````\n",
+  "~~~~\n~~~\n## [0.2.0]\n~~~\n~~~~\n",
+  "````\n~~~~\n## [0.2.0]\n````\n",
+  "````\n````x\n## [0.2.0]\n````\n",
 ]) {
   if (releaseBodyGate(body) === 0) {
     fail(`release gate accepted a non-H2 heading: ${JSON.stringify(body)}`);
