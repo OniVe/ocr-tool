@@ -18,9 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- PDF pages are rasterized with their pixel size rounded up (for example
-  1587×2246 instead of 1586×2245 for A4 at 192 DPI), matching standard PDF
-  rasterizers and avoiding a one-pixel scale shift before OCR.
+- PDF pages are rasterized with their pixel size rounded up (a 595×842 pt page
+  at 192 DPI now renders as 1587×2246 instead of 1586×2245; the old rounded-down
+  maximum height forced the rendered width down by one pixel), matching standard
+  PDF rasterizers and avoiding a one-pixel scale shift before OCR.
 
 ## [0.2.0] - 2026-12-01
 
