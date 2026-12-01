@@ -74,6 +74,7 @@ fn two_renderers_in_one_process_both_render() {
         dpi: 72,
         max_pixels: 4_000_000,
         password: None,
+        rotation: ocr_core::Rotation::None,
     };
 
     // First job: loads the library and initializes the global bindings.

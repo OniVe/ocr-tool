@@ -11,7 +11,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{anyhow, bail, Context, Result};
 use image::codecs::jpeg::JpegEncoder;
+use ocr_core::Rotation;
 use pdfium_render::prelude::*;
+
+pub mod orientation;
+
+pub use orientation::{
+    analyze_orientation, detect_rotation, orient_image, resolve_rotation, rotate_image,
+    OrientationStats,
+};
 
 pub const DEFAULT_DPI: u32 = 192;
 pub const DEFAULT_MAX_PIXELS: u64 = 40_000_000;
@@ -22,6 +30,9 @@ pub struct RenderOptions {
     pub dpi: u32,
     pub max_pixels: u64,
     pub password: Option<String>,
+    /// Requested page orientation; [`Rotation::Auto`] runs the conservative
+    /// detector on every rendered page before JPEG encoding.
+    pub rotation: Rotation,
 }
 
 impl Default for RenderOptions {
@@ -30,6 +41,7 @@ impl Default for RenderOptions {
             dpi: DEFAULT_DPI,
             max_pixels: DEFAULT_MAX_PIXELS,
             password: None,
+            rotation: Rotation::Auto,
         }
     }
 }
@@ -40,6 +52,9 @@ pub struct RenderedPage {
     pub index: u32,
     pub width: u32,
     pub height: u32,
+    /// Rotation that was actually applied (`Rotation::None` when the page was
+    /// sent as rendered).
+    pub rotation: Rotation,
     pub jpeg: Vec<u8>,
 }
 
@@ -162,8 +177,11 @@ fn render_one(
     let height_pts = page.height().value.max(1.0) as f64;
     let scale = options.dpi as f64 / 72.0;
 
-    let mut width = (width_pts * scale).round().max(1.0) as u64;
-    let mut height = (height_pts * scale).round().max(1.0) as u64;
+    // Round the target size up, like standard PDF rasterizers: rounding down
+    // loses a pixel and, together with `set_maximum_height`, changes the
+    // effective scale of the page.
+    let mut width = (width_pts * scale).ceil().max(1.0) as u64;
+    let mut height = (height_pts * scale).ceil().max(1.0) as u64;
     let pixels = width.saturating_mul(height);
     if pixels > options.max_pixels {
         let factor = (options.max_pixels as f64 / pixels as f64).sqrt();
@@ -181,6 +199,7 @@ fn render_one(
         .as_image()
         .with_context(|| format!("cannot convert page {} bitmap", index + 1))?
         .to_rgb8();
+    let (image, rotation) = orient_image(image, options.rotation);
 
     let mut jpeg = Vec::new();
     let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 90);
@@ -192,6 +211,7 @@ fn render_one(
         index: index as u32,
         width: image.width(),
         height: image.height(),
+        rotation,
         jpeg,
     })
 }

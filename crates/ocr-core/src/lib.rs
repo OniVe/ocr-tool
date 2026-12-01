@@ -13,6 +13,7 @@ pub mod pages;
 pub mod process;
 pub mod progress;
 pub mod prompt;
+pub mod rotation;
 pub mod table;
 
 pub use config::{
@@ -33,4 +34,5 @@ pub use pages::{parse_page_selection, validate_page_spec};
 pub use process::hide_console;
 pub use progress::{LogLevel, ProgressEvent};
 pub use prompt::OCR_LAYOUT_PROMPT;
+pub use rotation::Rotation;
 pub use table::table_to_csv;

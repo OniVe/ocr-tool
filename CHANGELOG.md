@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Automatic page orientation before OCR. `--rotate auto` (the default) detects
+  sideways scans and rotates them 90° counterclockwise; `--rotate
+  none|left|right|180` overrides detection. PDF pages and PNG/JPEG/TIFF/WebP/BMP
+  images use the same path, the GUI has a persisted orientation control, and the
+  applied rotation is logged per page.
+
+### Fixed
+
+- PDF pages are rasterized with their pixel size rounded up (for example
+  1587×2246 instead of 1586×2245 for A4 at 192 DPI), matching standard PDF
+  rasterizers and avoiding a one-pixel scale shift before OCR.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

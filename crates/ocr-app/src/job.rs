@@ -12,7 +12,7 @@ use ocr_core::{
     parse_layout_blocks, parse_page_selection, render_html_document, render_markdown_document,
     resolve_model_dir, sanitize_label, stem_of, table_to_csv, validate_page_spec, BlockExtraction,
     ChandraAssets, ChandraChunk, ChandraDocument, ChandraPage, DocumentMeta, JobMeta, ModelPaths,
-    OutputAllocator, OutputFormat, ProgressEvent, MODEL_ENV,
+    OutputAllocator, OutputFormat, ProgressEvent, Rotation, MODEL_ENV,
 };
 use ocr_engine::{
     inspect_candidates, EngineConfig, OcrServer, DEFAULT_IMAGE_MAX_TOKENS, DEFAULT_PARALLEL_PAGES,
@@ -42,6 +42,10 @@ pub struct JobOptions {
     pub pdfium: Option<PathBuf>,
     pub max_pixels: u64,
     pub max_tokens: u32,
+    /// Page orientation applied before OCR. `Auto` detects sideways scans and
+    /// assumes they need a 90° counterclockwise correction; a manual value
+    /// bypasses detection.
+    pub rotation: Rotation,
     /// Maximum vision tokens per image (2048 = fast, 4096 = quality).
     pub image_max_tokens: u32,
     /// PDF pages recognized at the same time; useful values are 1 and 2.
@@ -82,6 +86,7 @@ impl Default for JobOptions {
             pdfium: None,
             max_pixels: ocr_pdf::DEFAULT_MAX_PIXELS,
             max_tokens: ocr_engine::DEFAULT_MAX_TOKENS,
+            rotation: Rotation::Auto,
             image_max_tokens: DEFAULT_IMAGE_MAX_TOKENS,
             parallel_pages: DEFAULT_PARALLEL_PAGES,
             request_timeout_secs: 600,
@@ -607,18 +612,26 @@ fn process_document(
         cancelled = outcome.cancelled;
 
         let total_selected = indices.len() as u32;
-        let page_inputs: Vec<PageInput> = outcome
-            .pages
-            .into_iter()
-            .enumerate()
-            .map(|(selected_offset, page)| PageInput {
+        let mut page_inputs: Vec<PageInput> = Vec::with_capacity(outcome.pages.len());
+        for (selected_offset, page) in outcome.pages.into_iter().enumerate() {
+            if page.rotation != Rotation::None {
+                events(ProgressEvent::Log {
+                    level: ocr_core::LogLevel::Info,
+                    message: format!(
+                        "{path_text}: page {}: rotated {}",
+                        page.index + 1,
+                        page.rotation.description()
+                    ),
+                });
+            }
+            page_inputs.push(PageInput {
                 page_number: page.index + 1,
                 selected_index: selected_offset as u32 + 1,
                 jpeg: page.jpeg,
                 width: page.width,
                 height: page.height,
-            })
-            .collect();
+            });
+        }
 
         let recognize =
             |jpeg: &[u8]| recognize_cancellable(server, jpeg, options.max_tokens, cancel);
@@ -711,8 +724,15 @@ fn process_document(
             selected_total: 1,
         });
         let page_started = Instant::now();
-        let (jpeg, width, height) = prepare_image(file, options.max_pixels)
-            .with_context(|| format!("cannot read image {path_text}"))?;
+        let (jpeg, width, height, rotation) =
+            prepare_image(file, options.max_pixels, options.rotation)
+                .with_context(|| format!("cannot read image {path_text}"))?;
+        if rotation != Rotation::None {
+            events(ProgressEvent::Log {
+                level: ocr_core::LogLevel::Info,
+                message: format!("{path_text}: rotated {}", rotation.description()),
+            });
+        }
         match recognize_cancellable(server, &jpeg, options.max_tokens, cancel) {
             Ok(answer) => {
                 let clean = clean_model_html(&answer);
@@ -898,6 +918,7 @@ fn render_options(options: &JobOptions) -> RenderOptions {
         dpi: options.dpi,
         max_pixels: options.max_pixels,
         password: options.password.clone(),
+        rotation: options.rotation,
     }
 }
 
@@ -1643,7 +1664,11 @@ fn crop_bbox(decoded: &image::DynamicImage, bbox: [u32; 4]) -> Option<image::Rgb
     )
 }
 
-fn prepare_image(path: &Path, max_pixels: u64) -> Result<(Vec<u8>, u32, u32)> {
+fn prepare_image(
+    path: &Path,
+    max_pixels: u64,
+    rotation: Rotation,
+) -> Result<(Vec<u8>, u32, u32, Rotation)> {
     // Read only the header first: a 6000x6000 PNG must not allocate its full
     // RGBA bitmap just to be shrunk afterwards.
     let (source_width, source_height) = image::ImageReader::open(path)
@@ -1699,11 +1724,12 @@ fn prepare_image(path: &Path, max_pixels: u64) -> Result<(Vec<u8>, u32, u32)> {
     }
 
     let mut jpeg = Vec::new();
+    let (oriented, applied) = ocr_pdf::orient_image(image.to_rgb8(), rotation);
     let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 92);
     encoder
-        .encode_image(&image)
+        .encode_image(&oriented)
         .with_context(|| format!("cannot encode {} as JPEG", path.display()))?;
-    Ok((jpeg, image.width(), image.height()))
+    Ok((jpeg, oriented.width(), oriented.height(), applied))
 }
 
 fn flatten_on_white(image: image::DynamicImage) -> image::RgbImage {
@@ -1894,11 +1920,103 @@ mod tests {
         let path = tmp.path().join("test.png");
         let image = image::RgbImage::from_pixel(1000, 500, image::Rgb([255, 0, 0]));
         image.save(&path).unwrap();
-        let (jpeg, width, height) = prepare_image(&path, 300_000).unwrap();
+        let (jpeg, width, height, rotation) =
+            prepare_image(&path, 300_000, Rotation::None).unwrap();
+        assert_eq!(rotation, Rotation::None);
         assert_eq!(&jpeg[..2], &[0xff, 0xd8]);
         let decoded = image::load_from_memory(&jpeg).unwrap();
         assert!(decoded.width() as u64 * decoded.height() as u64 <= 300_000);
         assert_eq!((decoded.width(), decoded.height()), (width, height));
+    }
+
+    #[test]
+    fn prepare_image_applies_manual_and_auto_rotation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("scan.png");
+        let mut image = image::RgbImage::from_pixel(60, 30, image::Rgb([255, 255, 255]));
+        for band in 0..3u32 {
+            for y in 0..30 {
+                for x in (10 + band * 15)..(18 + band * 15) {
+                    image.put_pixel(x, y, image::Rgb([0, 0, 0]));
+                }
+            }
+        }
+        image.save(&path).unwrap();
+
+        let (jpeg, width, height, applied) =
+            prepare_image(&path, 1_000_000, Rotation::Ccw90).unwrap();
+        assert_eq!(applied, Rotation::Ccw90);
+        assert_eq!((width, height), (30, 60));
+        let decoded = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (30, 60));
+
+        let (_, width, height, applied) = prepare_image(&path, 1_000_000, Rotation::None).unwrap();
+        assert_eq!(applied, Rotation::None);
+        assert_eq!((width, height), (60, 30));
+
+        let (_, width, height, applied) = prepare_image(&path, 1_000_000, Rotation::Auto).unwrap();
+        assert_eq!(applied, Rotation::Ccw90);
+        assert_eq!((width, height), (30, 60));
+    }
+
+    #[test]
+    fn pasted_png_path_auto_rotates_a_sideways_image_and_keeps_an_upright_one() {
+        // The GUI saves a clipboard image as a temporary PNG; `run_job` then
+        // reads it through `prepare_image`, exactly like any other image.
+        let tmp = tempfile::tempdir().unwrap();
+
+        let sideways_path = tmp.path().join("pasted-sideways.png");
+        let mut sideways = image::RgbImage::from_pixel(80, 40, image::Rgb([255, 255, 255]));
+        for band in 0..3u32 {
+            for y in 0..40 {
+                for x in (10 + band * 20)..(20 + band * 20) {
+                    sideways.put_pixel(x, y, image::Rgb([0, 0, 0]));
+                }
+            }
+        }
+        sideways.save(&sideways_path).unwrap();
+        let (_, width, height, applied) =
+            prepare_image(&sideways_path, 1_000_000, Rotation::Auto).unwrap();
+        assert_eq!(applied, Rotation::Ccw90);
+        assert_eq!((width, height), (40, 80), "sideways paste must be rotated");
+
+        let upright_path = tmp.path().join("pasted-upright.png");
+        let mut upright = image::RgbImage::from_pixel(80, 40, image::Rgb([255, 255, 255]));
+        for band in 0..3u32 {
+            for y in (8 + band * 10)..(12 + band * 10) {
+                for x in 0..80 {
+                    upright.put_pixel(x, y, image::Rgb([0, 0, 0]));
+                }
+            }
+        }
+        upright.save(&upright_path).unwrap();
+        let (_, width, height, applied) =
+            prepare_image(&upright_path, 1_000_000, Rotation::Auto).unwrap();
+        assert_eq!(applied, Rotation::None);
+        assert_eq!((width, height), (80, 40), "upright paste must stay as is");
+    }
+
+    #[test]
+    fn auto_rotation_works_for_every_supported_image_format() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut sideways = image::RgbImage::from_pixel(80, 40, image::Rgb([255, 255, 255]));
+        for band in 0..3u32 {
+            for y in 0..40 {
+                for x in (10 + band * 20)..(20 + band * 20) {
+                    sideways.put_pixel(x, y, image::Rgb([0, 0, 0]));
+                }
+            }
+        }
+        for extension in ["png", "jpg", "tiff", "webp", "bmp"] {
+            let path = tmp.path().join(format!("sideways.{extension}"));
+            sideways
+                .save(&path)
+                .unwrap_or_else(|error| panic!("cannot save {extension}: {error}"));
+            let (_, width, height, applied) =
+                prepare_image(&path, 1_000_000, Rotation::Auto).unwrap();
+            assert_eq!(applied, Rotation::Ccw90, "{extension}");
+            assert_eq!((width, height), (40, 80), "{extension}");
+        }
     }
 
     #[test]
@@ -2431,7 +2549,9 @@ mod tests {
         let path = tmp.path().join("huge.png");
         let image = image::RgbImage::from_pixel(2000, 2000, image::Rgb([0, 0, 0]));
         image.save(&path).unwrap();
-        let error = prepare_image(&path, 100_000).unwrap_err().to_string();
+        let error = prepare_image(&path, 100_000, Rotation::Auto)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("--max-pixels"), "{error}");
         assert!(error.contains("downscale"), "{error}");
     }
@@ -2489,12 +2609,14 @@ mod tests {
             password: Some("s3cret".to_string()),
             dpi: 144,
             max_pixels: 1234,
+            rotation: Rotation::Cw90,
             ..JobOptions::default()
         };
         let render = render_options(&options);
         assert_eq!(render.password.as_deref(), Some("s3cret"));
         assert_eq!(render.dpi, 144);
         assert_eq!(render.max_pixels, 1234);
+        assert_eq!(render.rotation, Rotation::Cw90);
     }
 
     fn sample_document(source: &str) -> DocumentMeta {

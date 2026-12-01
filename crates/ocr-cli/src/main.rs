@@ -10,7 +10,7 @@ use ocr_app::{doctor, download_models, preflight, print_doctor, run_job, JobOpti
 use ocr_app::{DEFAULT_IMAGE_MAX_TOKENS, FAST_IMAGE_MAX_TOKENS};
 use ocr_core::{
     default_runtime_dir, resolve_model_dir, BlockExtraction, Device, LogLevel, OutputFormat,
-    ProgressEvent, MODEL_ENV, RUNTIME_TAG,
+    ProgressEvent, Rotation, MODEL_ENV, RUNTIME_TAG,
 };
 
 #[derive(Parser)]
@@ -69,6 +69,18 @@ struct OcrArgs {
     /// PDF rendering DPI
     #[arg(long, default_value_t = 192)]
     dpi: u32,
+
+    /// Page orientation before OCR: auto (detect sideways scans, assumes a 90°
+    /// counterclockwise correction), none (as rendered), left (rotate 90°
+    /// counterclockwise), right (rotate 90° clockwise) or 180. Manual values
+    /// skip detection. Aliases: ccw90 = left, cw90 = right
+    #[arg(
+        long,
+        default_value = "auto",
+        value_name = "auto|none|left|right|180",
+        value_parser = parse_rotation
+    )]
+    rotate: Rotation,
 
     /// PDF page selection, 1-based (for example 1-5,7)
     #[arg(long)]
@@ -219,6 +231,10 @@ fn parse_extract_blocks(value: &str) -> Result<BlockExtraction, String> {
     value.parse()
 }
 
+fn parse_rotation(value: &str) -> Result<Rotation, String> {
+    value.parse()
+}
+
 /// `--extract-images` is the old boolean alias for `--extract-blocks images`.
 fn effective_extract_blocks(alias: bool, mode: BlockExtraction) -> BlockExtraction {
     if alias {
@@ -274,6 +290,7 @@ fn run_ocr(args: OcrArgs) -> Result<i32> {
         pdfium: args.pdfium,
         max_pixels: args.max_pixels,
         max_tokens: args.max_tokens,
+        rotation: args.rotate,
         image_max_tokens: effective_image_max_tokens(args.fast, args.image_max_tokens),
         parallel_pages: args.parallel_pages,
         request_timeout_secs: args.timeout,
@@ -743,6 +760,34 @@ mod tests {
             }
             _ => panic!("expected ocr"),
         }
+    }
+
+    #[test]
+    fn rotation_flag_defaults_to_auto_and_parses_directions() {
+        let cli = Cli::try_parse_from(["ocr-tool", "ocr", "a.pdf"]).unwrap();
+        match cli.command {
+            Command::Ocr(args) => assert_eq!(args.rotate, Rotation::Auto),
+            _ => panic!("expected ocr"),
+        }
+
+        for (value, expected) in [
+            ("auto", Rotation::Auto),
+            ("none", Rotation::None),
+            ("left", Rotation::Ccw90),
+            ("right", Rotation::Cw90),
+            ("180", Rotation::Half),
+            ("ccw90", Rotation::Ccw90),
+            ("cw90", Rotation::Cw90),
+        ] {
+            let cli = Cli::try_parse_from(["ocr-tool", "ocr", "a.pdf", "--rotate", value])
+                .unwrap_or_else(|error| panic!("--rotate {value}: {error}"));
+            match cli.command {
+                Command::Ocr(args) => assert_eq!(args.rotate, expected, "--rotate {value}"),
+                _ => panic!("expected ocr"),
+            }
+        }
+
+        assert!(Cli::try_parse_from(["ocr-tool", "ocr", "a.pdf", "--rotate", "sideways"]).is_err());
     }
 
     #[test]

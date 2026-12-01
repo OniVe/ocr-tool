@@ -88,6 +88,9 @@ everything runs offline.
   same pipeline for scripts and batch jobs.
 - **PDF and images.** PDF, PNG, JPEG, TIFF, WebP and BMP; pages are rendered with
   PDFium at the chosen DPI.
+- **Orientation.** `--rotate auto` (default) detects sideways scans and rotates
+  them 90° counterclockwise; `right`/`180` handle the opposite direction and
+  upside-down pages.
 - **Markdown, HTML and JSON.** Standalone UTF-8 HTML (`lang="ru"`, sanitized with
   ammonia), Markdown with page markers, and layout JSON with bboxes and block
   ids.
@@ -103,9 +106,9 @@ everything runs offline.
 - **English, Russian and Chinese UI.** The interface language follows the OS
   locale on first launch and can be switched from the header or the Advanced
   window; the chosen language is saved.
-- **Saved preferences.** Paths, format, device, DPI, speed options and preload
-  are restored on the next launch. Passwords and document contents are never
-  saved.
+- **Saved preferences.** Paths, format, device, DPI, orientation, speed options
+  and preload are restored on the next launch. Passwords and document contents
+  are never saved.
 
 ### Status
 
@@ -248,8 +251,9 @@ source checkout; no CLI or environment variable is required.
   and drag and drop works too. Directories are scanned one level deep unless
   recursion is enabled.
 - **Job settings.** Output folder (**OUTPUT FOLDER**), format (`MD`, `HTML`,
-  `JSON`, `BOTH`, `ALL`), device, DPI, page range, PDF password (masked field),
-  recurse toggle and **Block extraction** (off / images only / all blocks).
+  `JSON`, `BOTH`, `ALL`), device, DPI, orientation, page range, PDF password
+  (masked field), recurse toggle and **Block extraction** (off / images only /
+  all blocks).
 - **Speed.** The **SPEED** card selects **QUALITY** (4096 image tokens) or
   **FAST** (2048; faster, table rows may shift), the **2 pages at once
   (PDF; GPU)** option, and **MODEL PRELOAD**.
@@ -265,9 +269,9 @@ source checkout; no CLI or environment variable is required.
   **OPEN MD** is absent for an HTML-only or JSON-only job.
 - **Shortcuts.** `Ctrl+O` adds files, `Ctrl+V` pastes an image from the
   clipboard, `Ctrl+Enter` starts recognition, `Esc` cancels.
-- **Saved preferences.** Output folder, format, device, DPI, speed options and
-  preload are stored in `gui-prefs.json` in the app-data folder; passwords and
-  document contents are never saved.
+- **Saved preferences.** Output folder, format, device, DPI, orientation, speed
+  options and preload are stored in `gui-prefs.json` in the app-data folder;
+  passwords and document contents are never saved.
 
 ### CLI
 
@@ -284,6 +288,7 @@ ocr-tool ocr <inputs...> -o <dir>
     [--extract-blocks none|images|all]
     [--device auto|gpu|cpu]
     [--dpi 192]
+    [--rotate auto|none|left|right|180]
     [--pages 1-5,7]
     [--password PASS]
     [--model-dir PATH] [--llama-dir PATH] [--pdfium PATH]
@@ -305,6 +310,11 @@ ocr-tool gui
   selection (including `0`) is rejected during preflight with exit code `2`.
 - `--password` unlocks encrypted PDFs. It is passed only to PDFium and is never
   written to logs, `_meta.json` or the GUI log.
+- `--rotate auto|none|left|right|180` sets page orientation before OCR. `auto`
+  (default) detects sideways pages and rotates them 90° counterclockwise
+  (`left`); `right` rotates 90° clockwise, `180` flips upside down, and `none`
+  keeps the page as rendered. Manual values skip detection; the applied rotation
+  is logged per page.
 - Progress is written to **stderr**; the final result (or `--json` report) goes
   to **stdout**. A selected-page list shorter than the document prints
   `page 9/11 (selected 1/3)`, not `page 9/3`.
@@ -494,6 +504,10 @@ typical laptops.
   bbox, not a semantic mask.
 - Fast mode (2048 image tokens) can move table labels one row down. It is a
   speed profile, not a table-fidelity guarantee; review bank details and totals.
+- Auto orientation is aimed at sideways scans and assumes the common 90°
+  counterclockwise correction. A page scanned the other way needs `--rotate
+  right` (GUI: 90° right); upside-down (180°) detection is conservative and may
+  leave a page unrotated. Auto never crops or deskews.
 - `--parallel-pages 2` overlaps requests, not PDF rendering, and needs roughly
   5 GB of VRAM. It does not make a single page faster and may not help on CPU.
   Images (non-PDF inputs) are still processed one at a time.
@@ -506,8 +520,8 @@ typical laptops.
 ## How It Works
 
 ```
-input ─┬─ image ──────────────► JPEG (downscale to --max-pixels)
-       └─ PDF → PDFium (DPI) ──► JPEG per selected page
+input ─┬─ image ────────────────► orient ─► JPEG (downscale to --max-pixels)
+       └─ PDF → PDFium (DPI) ───► orient ─► JPEG per selected page
                                      │
                          llama-server /v1/chat/completions
                          official Chandra ocr_layout prompt

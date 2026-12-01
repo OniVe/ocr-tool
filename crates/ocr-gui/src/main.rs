@@ -31,7 +31,7 @@ use ocr_app::setup::{
 use ocr_app::{download_models_cancellable, run_job, JobOptions, JobReport};
 use ocr_core::{
     default_runtime_dir, resolve_model_dir, BlockExtraction, Device, LogLevel, OutputFormat,
-    ProgressEvent, MODEL_ENV,
+    ProgressEvent, Rotation, MODEL_ENV,
 };
 use ocr_engine::{
     server_tuning, EngineConfig, OcrServer, DEFAULT_IMAGE_MAX_TOKENS, DEFAULT_MAX_TOKENS,
@@ -282,6 +282,8 @@ struct OcrApp {
     extract_blocks: BlockExtraction,
     device: Device,
     dpi: u32,
+    /// Page orientation applied before OCR (Auto by default).
+    rotation: Rotation,
     pages: String,
     password: String,
     recursive: bool,
@@ -470,6 +472,7 @@ impl OcrApp {
             })
             .unwrap_or(Device::Auto);
         let dpi = prefs.dpi.unwrap_or(192).clamp(72, 600);
+        let rotation = prefs.rotation();
         let image_max_tokens = prefs.image_max_tokens(DEFAULT_IMAGE_MAX_TOKENS);
         let parallel_pages = prefs.parallel_pages();
         let preload_model = prefs.preload_model;
@@ -495,6 +498,7 @@ impl OcrApp {
             extract_blocks,
             device,
             dpi,
+            rotation,
             pages,
             password: String::new(),
             recursive: prefs.recursive,
@@ -1078,6 +1082,7 @@ impl OcrApp {
             pdfium: non_empty_path(&self.pdfium),
             max_pixels: self.max_pixels,
             max_tokens: self.max_tokens,
+            rotation: self.rotation,
             image_max_tokens: self.image_max_tokens,
             parallel_pages: self.parallel_pages,
             request_timeout_secs: self.timeout_secs,

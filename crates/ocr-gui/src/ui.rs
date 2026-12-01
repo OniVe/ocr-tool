@@ -16,7 +16,7 @@ use egui::{
 
 use ocr_app::runtime::runtime_download_mb;
 use ocr_app::setup::ModelStatus;
-use ocr_core::{BlockExtraction, Device, OutputFormat};
+use ocr_core::{BlockExtraction, Device, OutputFormat, Rotation};
 use ocr_engine::{DEFAULT_IMAGE_MAX_TOKENS, FAST_IMAGE_MAX_TOKENS};
 
 use crate::i18n::{self, Lang};
@@ -150,6 +150,16 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
         "Модель, движок, PDFium, DPI, лимиты и журнал." => (
             "Model, engine, PDFium, DPI, limits and log.",
             "模型、引擎、PDFium、DPI、限制与日志。",
+        ),
+        "ОРИЕНТАЦИЯ" => ("ORIENTATION", "方向"),
+        "Авто (определить)" => ("Auto (detect)", "自动（检测）"),
+        "0° (как есть)" => ("0° (as is)", "0°（原样）"),
+        "90° влево" => ("90° left", "90° 左"),
+        "90° вправо" => ("90° right", "90° 右"),
+        "180°" => ("180°", "180°"),
+        "Поворот страницы до OCR: «90° влево» — против часовой стрелки, «90° вправо» — по часовой. Авто определяет боковой скан и поворачивает влево; страницы вверх ногами распознаются осторожно." => (
+            "Page rotation before OCR: “90° left” is counterclockwise, “90° right” is clockwise. Auto detects a sideways scan and rotates it left; upside-down pages are detected conservatively.",
+            "OCR 前页面方向：“90° 左”为逆时针，“90° 右”为顺时针。自动会识别侧向扫描并左转；倒置页面检测较为保守。",
         ),
         "ПЕРВАЯ ПОДГОТОВКА" => ("FIRST-TIME SETUP", "首次准备"),
         "Это разовая загрузка. Документы не отправляются в интернет." => (
@@ -3224,6 +3234,37 @@ fn advanced_grid(app: &mut OcrApp, ui: &mut egui::Ui) {
             }
             ui.end_row();
 
+            ui.label(mono_text(tr(app.lang, "ОРИЕНТАЦИЯ"), 10.0, MUTED))
+                .on_hover_text(tr(
+                    app.lang,
+                    "Поворот страницы до OCR: «90° влево» — против часовой стрелки, \
+                     «90° вправо» — по часовой. Авто определяет боковой скан и поворачивает \
+                     влево; страницы вверх ногами распознаются осторожно.",
+                ));
+            egui::ComboBox::from_id_salt("rotation")
+                .selected_text(mono_text(rotation_label(app.lang, app.rotation), 10.0, INK))
+                .show_ui(ui, |ui| {
+                    for rotation in [
+                        Rotation::Auto,
+                        Rotation::None,
+                        Rotation::Ccw90,
+                        Rotation::Cw90,
+                        Rotation::Half,
+                    ] {
+                        if ui
+                            .selectable_value(
+                                &mut app.rotation,
+                                rotation,
+                                mono_text(rotation_label(app.lang, rotation), 10.0, INK),
+                            )
+                            .changed()
+                        {
+                            app.save_prefs();
+                        }
+                    }
+                });
+            ui.end_row();
+
             ui.label(mono_text(tr(app.lang, "Страницы"), 10.0, MUTED));
             if ui
                 .add(
@@ -3500,6 +3541,16 @@ fn extract_blocks_label(lang: Lang, mode: BlockExtraction) -> &'static str {
         BlockExtraction::None => tr(lang, "Выкл"),
         BlockExtraction::Images => tr(lang, "Только рисунки"),
         BlockExtraction::All => tr(lang, "Все блоки"),
+    }
+}
+
+fn rotation_label(lang: Lang, rotation: Rotation) -> &'static str {
+    match rotation {
+        Rotation::Auto => tr(lang, "Авто (определить)"),
+        Rotation::None => tr(lang, "0° (как есть)"),
+        Rotation::Ccw90 => tr(lang, "90° влево"),
+        Rotation::Cw90 => tr(lang, "90° вправо"),
+        Rotation::Half => tr(lang, "180°"),
     }
 }
 
@@ -4081,6 +4132,7 @@ impl OcrApp {
             format: Some(self.format.as_str().to_string()),
             device: Some(self.device.as_str().to_string()),
             dpi: Some(self.dpi),
+            rotation: Some(self.rotation.as_str().to_string()),
             lang: Some(self.lang.code().to_string()),
             extract_blocks: Some(self.extract_blocks.as_str().to_string()),
             extract_images: Some(self.extract_blocks == BlockExtraction::Images),
@@ -4298,6 +4350,16 @@ mod tests {
         assert_eq!(device_label(Lang::En, Device::Cpu), "CPU (slower)");
         assert_eq!(device_label(Lang::Zh, Device::Cpu), "CPU（较慢）");
         assert_eq!(device_label(Lang::Ru, Device::Gpu), "GPU (видеокарта)");
+    }
+
+    #[test]
+    fn orientation_labels_are_localized() {
+        assert_eq!(rotation_label(Lang::En, Rotation::Auto), "Auto (detect)");
+        assert_eq!(rotation_label(Lang::En, Rotation::None), "0° (as is)");
+        assert_eq!(rotation_label(Lang::En, Rotation::Ccw90), "90° left");
+        assert_eq!(rotation_label(Lang::En, Rotation::Cw90), "90° right");
+        assert_eq!(rotation_label(Lang::Ru, Rotation::Cw90), "90° вправо");
+        assert_eq!(rotation_label(Lang::Zh, Rotation::Half), "180°");
     }
 
     #[test]

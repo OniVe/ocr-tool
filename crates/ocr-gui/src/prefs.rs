@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use ocr_core::BlockExtraction;
+use ocr_core::{BlockExtraction, Rotation};
 use ocr_engine::{FAST_IMAGE_MAX_TOKENS, MAX_PARALLEL_PAGES};
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +26,9 @@ pub struct GuiPrefs {
     pub device: Option<String>,
     #[serde(default)]
     pub dpi: Option<u32>,
+    /// Page orientation: `auto` (default), `none`, `left`, `right` or `180`.
+    #[serde(default)]
+    pub rotation: Option<String>,
     /// Interface language code (`en`/`ru`/`zh`); missing means automatic
     /// detection from the OS locale.
     #[serde(default)]
@@ -90,6 +93,7 @@ impl Default for GuiPrefs {
             format: None,
             device: None,
             dpi: None,
+            rotation: None,
             lang: None,
             extract_blocks: None,
             extract_images: None,
@@ -140,6 +144,15 @@ impl GuiPrefs {
             _ if self.fast.unwrap_or(false) => FAST_IMAGE_MAX_TOKENS,
             _ => quality_default,
         }
+    }
+
+    /// Resolve the page orientation. An unknown or missing value means
+    /// automatic detection.
+    pub fn rotation(&self) -> Rotation {
+        self.rotation
+            .as_deref()
+            .and_then(|value| value.parse::<Rotation>().ok())
+            .unwrap_or(Rotation::Auto)
     }
 
     /// PDF pages in flight, clamped to the supported 1..=2 range.
@@ -253,6 +266,7 @@ mod tests {
             format: Some("all".to_string()),
             device: Some("cpu".to_string()),
             dpi: Some(240),
+            rotation: Some("left".to_string()),
             lang: Some("ru".to_string()),
             extract_blocks: Some("all".to_string()),
             extract_images: Some(false),
@@ -307,6 +321,11 @@ mod tests {
             prefs.lang, None,
             "an older prefs file without the field means automatic detection"
         );
+        assert_eq!(
+            prefs.rotation(),
+            Rotation::Auto,
+            "an older prefs file without the field means automatic orientation"
+        );
         assert!(
             prefs.preload_model,
             "an older prefs file without the field must preload the model"
@@ -335,6 +354,37 @@ mod tests {
             None,
             "a prefs file without the field must keep automatic detection"
         );
+    }
+
+    #[test]
+    fn orientation_preference_roundtrips_and_falls_back_to_auto() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui-prefs.json");
+        for (stored, expected) in [
+            ("auto", Rotation::Auto),
+            ("none", Rotation::None),
+            ("left", Rotation::Ccw90),
+            ("right", Rotation::Cw90),
+            ("180", Rotation::Half),
+        ] {
+            let prefs = GuiPrefs {
+                rotation: Some(stored.to_string()),
+                ..GuiPrefs::default()
+            };
+            save_to(&path, &prefs).unwrap();
+            let loaded = load_from(&path);
+            assert_eq!(loaded.rotation.as_deref(), Some(stored));
+            assert_eq!(loaded.rotation(), expected);
+        }
+
+        std::fs::write(&path, r#"{"format":"all"}"#).unwrap();
+        assert_eq!(load_from(&path).rotation(), Rotation::Auto);
+
+        let broken = GuiPrefs {
+            rotation: Some("sideways".to_string()),
+            ..GuiPrefs::default()
+        };
+        assert_eq!(broken.rotation(), Rotation::Auto);
     }
 
     #[test]
