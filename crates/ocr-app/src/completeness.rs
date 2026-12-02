@@ -93,7 +93,12 @@ pub fn analyze_completeness(
         }
 
         let text_density_warnings = text_density_warnings(page);
-        let table_issues = table_issues(page);
+        let table_image = page_jpegs
+            .get(index)
+            .filter(|jpeg| !jpeg.is_empty())
+            .and_then(|jpeg| image::load_from_memory(jpeg).ok())
+            .map(|image| image.to_rgb8());
+        let table_issues = table_issues(page, table_image.as_ref());
         let model_health = model_health(page, ink_fraction);
         let mut page_missing = Vec::new();
         if index == 0 {
@@ -300,7 +305,7 @@ fn intersection_area(left: [u32; 4], right: [u32; 4]) -> f64 {
     width as f64 * height as f64
 }
 
-fn table_issues(page: &PageQualityInput) -> Vec<String> {
+fn table_issues(page: &PageQualityInput, image: Option<&RgbImage>) -> Vec<String> {
     let mut issues = Vec::new();
     for (index, block) in page.blocks.iter().enumerate() {
         if !block.label.eq_ignore_ascii_case("table") {
@@ -312,6 +317,21 @@ fn table_issues(page: &PageQualityInput) -> Vec<String> {
             continue;
         };
         let columns = detect_table_columns(&grid);
+        // Line projection is reliable on long financial tables; on short or
+        // heavily wrapped tables text lines look like rules. Keep it
+        // precision-first and only apply the missing-row signal there.
+        if columns.is_some() && grid.height() >= 10 {
+            if let Some(expected) = image
+                .and_then(|image| expected_table_rows(image, block.bbox, page.width, page.height))
+            {
+                let parsed = grid.height();
+                if expected > parsed + 1 {
+                    issues.push(format!(
+                        "{id}: possible missing table rows: expected {expected}, parsed {parsed}"
+                    ));
+                }
+            }
+        }
         let header_rows = columns.map(|columns| columns.header_rows).unwrap_or(1);
         if !grid
             .rows
@@ -766,6 +786,87 @@ fn is_placeholder(value: &str) -> bool {
     )
 }
 
+/// Estimate how many visual rows the printed table has by counting long
+/// horizontal rules inside its bbox. Returns `None` when the crop is too small
+/// or the line signal is too weak.
+fn expected_table_rows(
+    image: &RgbImage,
+    bbox: [u32; 4],
+    page_width: u32,
+    page_height: u32,
+) -> Option<usize> {
+    let crop = crop_scaled(image, bbox, page_width, page_height)?;
+    if crop.width() < 40 || crop.height() < 30 {
+        return None;
+    }
+    let mut histogram = [0u64; 256];
+    let mut gray = vec![0u8; (crop.width() * crop.height()) as usize];
+    for (index, pixel) in crop.pixels().enumerate() {
+        let value =
+            ((pixel[0] as u32 * 299 + pixel[1] as u32 * 587 + pixel[2] as u32 * 114) / 1000) as u8;
+        gray[index] = value;
+        histogram[value as usize] += 1;
+    }
+    let threshold = otsu_threshold(&histogram);
+    let width = crop.width();
+    let height = crop.height();
+    let mut candidates = vec![false; height as usize];
+    for y in 0..height {
+        let ink_pixels = (0..width)
+            .filter(|x| gray[(y * width + x) as usize] < threshold)
+            .count();
+        if ink_pixels as f64 >= width as f64 * 0.30 {
+            candidates[y as usize] = true;
+        }
+    }
+    // Printed table rules are thin (1-4 px). A text line inside a cell is a
+    // taller contiguous ink band; ignoring those avoids counting wrapped text
+    // as extra table rows.
+    let mut bands = 0usize;
+    let mut group_start: Option<usize> = None;
+    for y in 0..=height as usize {
+        let active = y < height as usize && candidates[y];
+        match (active, group_start) {
+            (true, None) => group_start = Some(y),
+            (false, Some(start)) => {
+                let thickness = y.saturating_sub(start);
+                if thickness <= 4 {
+                    bands += 1;
+                }
+                group_start = None;
+            }
+            _ => {}
+        }
+    }
+    if bands < 3 {
+        return None;
+    }
+    Some(bands.saturating_sub(1))
+}
+
+fn crop_scaled(
+    image: &RgbImage,
+    bbox: [u32; 4],
+    page_width: u32,
+    page_height: u32,
+) -> Option<RgbImage> {
+    if page_width == 0 || page_height == 0 {
+        return None;
+    }
+    let x0 = (bbox[0] as f64 * image.width() as f64 / page_width as f64).round() as u32;
+    let y0 = (bbox[1] as f64 * image.height() as f64 / page_height as f64).round() as u32;
+    let x1 = (bbox[2] as f64 * image.width() as f64 / page_width as f64).round() as u32;
+    let y1 = (bbox[3] as f64 * image.height() as f64 / page_height as f64).round() as u32;
+    let x0 = x0.min(image.width());
+    let y0 = y0.min(image.height());
+    let x1 = x1.min(image.width());
+    let y1 = y1.min(image.height());
+    if x1.saturating_sub(x0) < 8 || y1.saturating_sub(y0) < 8 {
+        return None;
+    }
+    Some(image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0).to_image())
+}
+
 fn first_text(grid: &TableGrid, row: usize) -> String {
     grid.rows
         .get(row)
@@ -957,6 +1058,84 @@ mod tests {
             .table_issues
             .iter()
             .any(|issue| issue.contains("empty numeric cell")));
+    }
+
+    fn table_image(line_ys: &[u32]) -> Vec<u8> {
+        let mut image = RgbImage::from_pixel(400, 400, Rgb([255, 255, 255]));
+        for y in line_ys {
+            for x in 10..390 {
+                image.put_pixel(x, *y, Rgb([0, 0, 0]));
+            }
+        }
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 100)
+            .encode_image(&image)
+            .unwrap();
+        jpeg
+    }
+
+    fn simple_table(rows: usize) -> LayoutBlock {
+        let mut html = String::from(
+            "<table><tr><th>Количество</th><th>Цена</th><th>Стоимость без налога</th></tr>",
+        );
+        for _ in 0..rows {
+            html.push_str("<tr><td>1</td><td>100.00</td><td>100.00</td></tr>");
+        }
+        html.push_str("</table>");
+        LayoutBlock {
+            bbox: [0, 0, 400, 400],
+            label: "Table".to_string(),
+            content: html.clone(),
+            text: ocr_core::html_to_text(&html),
+        }
+    }
+
+    #[test]
+    fn too_many_horizontal_bands_warn_about_missing_rows() {
+        let line_ys: Vec<u32> = (0..16).map(|index| 20 + index * 22).collect();
+        let page = page(vec![simple_table(12)]);
+        let tmp = tempfile::tempdir().unwrap();
+        let outcome = analyze_completeness(
+            &[page],
+            &[&table_image(&line_ys)],
+            &empty_report(),
+            &QualitySettings::default(),
+            tmp.path(),
+            "scan",
+        )
+        .unwrap();
+        assert!(outcome.report.pages[0]
+            .table_issues
+            .iter()
+            .any(|issue| issue.contains("possible missing table rows")));
+    }
+
+    #[test]
+    fn normal_and_merged_tables_do_not_warn_about_rows() {
+        let normal: Vec<u32> = (0..14).map(|index| 20 + index * 27).collect();
+        let merged: Vec<u32> = (0..12).map(|index| 20 + index * 32).collect();
+        for lines in [&normal[..], &merged[..]] {
+            let rows = 12;
+            let page = page(vec![simple_table(rows)]);
+            let tmp = tempfile::tempdir().unwrap();
+            let outcome = analyze_completeness(
+                &[page],
+                &[&table_image(lines)],
+                &empty_report(),
+                &QualitySettings::default(),
+                tmp.path(),
+                "scan",
+            )
+            .unwrap();
+            assert!(
+                !outcome.report.pages[0]
+                    .table_issues
+                    .iter()
+                    .any(|issue| issue.contains("possible missing table rows")),
+                "{:?}",
+                outcome.report.pages[0].table_issues
+            );
+        }
     }
 
     #[test]
