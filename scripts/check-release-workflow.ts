@@ -147,41 +147,41 @@ function releaseBodyGate(body: string): number {
   writeFileSync(join(work, ".github", "release-body.md"), body);
   writeFileSync(
     join(work, "dist", "SHA256SUMS"),
-    "abc123  ocr-tool-0.2.0-windows-x64.zip\n",
+    "abc123  ocr-tool-0.3.0-windows-x64.zip\n",
   );
-  return runShell(work, composeScript, { GITHUB_REF_NAME: "v0.2.0" }).status ?? 1;
+  return runShell(work, composeScript, { GITHUB_REF_NAME: "v0.3.0" }).status ?? 1;
 }
 
 for (const body of [
-  "## [0.2.0]\n",
-  "## [0.2.0](https://example.test)\n",
-  "   ## [0.2.0]\n",
-  "## [0.2.0]\r\n",
-  "```\n~~~\n```\n## [0.2.0]\n",
-  "````\n```\n````\n## [0.2.0]\n",
-  "`````\n````\n`````\n## [0.2.0]\n",
-  "````\n~~~\n````\n## [0.2.0]\n",
-  "````\n````   \n## [0.2.0]\n",
+  "## [0.3.0]\n",
+  "## [0.3.0](https://example.test)\n",
+  "   ## [0.3.0]\n",
+  "## [0.3.0]\r\n",
+  "```\n~~~\n```\n## [0.3.0]\n",
+  "````\n```\n````\n## [0.3.0]\n",
+  "`````\n````\n`````\n## [0.3.0]\n",
+  "````\n~~~\n````\n## [0.3.0]\n",
+  "````\n````   \n## [0.3.0]\n",
 ]) {
   if (releaseBodyGate(body) !== 0) {
     fail(`release gate rejected a valid H2 heading: ${JSON.stringify(body)}`);
   }
 }
 for (const body of [
-  "### [0.2.0]\n",
-  "text ## [0.2.0]\n",
-  "## [0.2.0-rc1]\n",
+  "### [0.3.0]\n",
+  "text ## [0.3.0]\n",
+  "## [0.3.0-rc1]\n",
   "## [0x2y0]\n",
-  "```\n## [0.2.0]\n```\n",
-  "<!--\n## [0.2.0]\n-->\n",
-  "<!-- ## [0.2.0] -->\n",
-  "    ## [0.2.0]\n",
-  "```\n~~~\n## [0.2.0]\n```\n",
-  "````\n```\n## [0.2.0]\n```\n````\n",
-  "`````\n````\n## [0.2.0]\n`````\n",
-  "~~~~\n~~~\n## [0.2.0]\n~~~\n~~~~\n",
-  "````\n~~~~\n## [0.2.0]\n````\n",
-  "````\n````x\n## [0.2.0]\n````\n",
+  "```\n## [0.3.0]\n```\n",
+  "<!--\n## [0.3.0]\n-->\n",
+  "<!-- ## [0.3.0] -->\n",
+  "    ## [0.3.0]\n",
+  "```\n~~~\n## [0.3.0]\n```\n",
+  "````\n```\n## [0.3.0]\n```\n````\n",
+  "`````\n````\n## [0.3.0]\n`````\n",
+  "~~~~\n~~~\n## [0.3.0]\n~~~\n~~~~\n",
+  "````\n~~~~\n## [0.3.0]\n````\n",
+  "````\n````x\n## [0.3.0]\n````\n",
 ]) {
   if (releaseBodyGate(body) === 0) {
     fail(`release gate accepted a non-H2 heading: ${JSON.stringify(body)}`);
@@ -211,7 +211,7 @@ if (!guardScript.includes("awk") || !guardScript.includes("[workspace")) {
   fail("tag guard must read the [workspace.package] section with awk");
 }
 
-function guardStatus(cargoToml: string, tag = "v0.2.0"): number {
+function guardStatus(cargoToml: string, tag = "v0.3.0"): number {
   const work = mkdtempSync(join(tmpdir(), "ocr-version-guard-"));
   writeFileSync(join(work, "Cargo.toml"), cargoToml);
   return runShell(work, guardScript, { GITHUB_REF_NAME: tag }).status ?? 1;
@@ -223,10 +223,10 @@ if (guardStatus(realCargo) !== 0) {
 }
 const fakeCargo = [
   "[dependencies.foo]",
-  'version = "0.3.0"',
+  'version = "0.4.0"',
   "",
   "[workspace.package]",
-  'version = "0.2.0"',
+  'version = "0.3.0"',
   "",
 ].join("\n");
 if (guardStatus(fakeCargo) !== 0) {
@@ -234,27 +234,27 @@ if (guardStatus(fakeCargo) !== 0) {
 }
 const fakeCargoTolerant = [
   "  [dependencies.foo]",
-  '    version = "0.3.0"',
+  '    version = "0.4.0"',
   "",
   "  [workspace.package]",
-  '    version = "0.2.0"',
+  '    version = "0.3.0"',
   "",
 ].join("\r\n");
 if (guardStatus(fakeCargoTolerant) !== 0) {
   fail("tag guard rejects leading spaces or CRLF in [workspace.package]");
 }
-if (guardStatus(realCargo, "v0.3.0") === 0) {
-  fail("tag guard accepted v0.3.0 against Cargo 0.2.0");
+if (guardStatus(realCargo, "v0.4.0") === 0) {
+  fail("tag guard accepted v0.4.0 against the real Cargo 0.3.0");
 }
-if (guardStatus(fakeCargoTolerant, "v0.3.0") === 0) {
+if (guardStatus(fakeCargoTolerant, "v0.4.0") === 0) {
   fail("tag guard accepted a mismatched fake Cargo version");
 }
 const mismatchedCargo = fakeCargoTolerant.replace(
-  'version = "0.2.0"',
+  'version = "0.3.0"',
   'version = "0.4.0"',
 );
 if (guardStatus(mismatchedCargo) === 0) {
-  fail("tag guard accepted v0.2.0 against a fake Cargo 0.4.0");
+  fail("tag guard accepted v0.3.0 against a fake Cargo 0.4.0");
 }
 
 const packageShPath = join(root, "scripts/package.sh");
@@ -289,13 +289,13 @@ function packageShVersion(cargoToml: string): string {
   return (result.stdout ?? "").trim();
 }
 
-if (packageShVersion(realCargo) !== "0.2.0") {
+if (packageShVersion(realCargo) !== "0.3.0") {
   fail("package.sh reads the wrong workspace version");
 }
-if (packageShVersion(fakeCargo) !== "0.2.0") {
+if (packageShVersion(fakeCargo) !== "0.3.0") {
   fail("package.sh reads a dependency version instead of [workspace.package]");
 }
-if (packageShVersion(fakeCargoTolerant) !== "0.2.0") {
+if (packageShVersion(fakeCargoTolerant) !== "0.3.0") {
   fail("package.sh rejects leading spaces or CRLF in [workspace.package]");
 }
 const packageSyntax = spawnSync("bash", ["-n", packageShPath], {
@@ -329,10 +329,10 @@ writeFileSync(
     '  version = "0.1.0"',
     "",
     "  [dependencies.foo]",
-    '    version = "0.3.0"',
+    '    version = "0.4.0"',
     "",
     "  [workspace.package]",
-    '    version = "0.2.0"',
+    '    version = "0.3.0"',
     "",
   ].join("\r\n"),
 );
@@ -390,9 +390,9 @@ if ((packagePsResult.status ?? 1) !== 0) {
   );
 }
 if (
-  !existsSync(join(packageWork, "dist", "ocr-tool-0.2.0-windows-x64.zip"))
+  !existsSync(join(packageWork, "dist", "ocr-tool-0.3.0-windows-x64.zip"))
 ) {
-  fail("package.ps1 did not produce ocr-tool-0.2.0-windows-x64.zip");
+  fail("package.ps1 did not produce ocr-tool-0.3.0-windows-x64.zip");
 }
 
 // --- R9: release body checksum instructions must compare -------------------
@@ -425,7 +425,7 @@ function runBranch(viewRc: number): BranchResult {
   const dist = join(work, "dist");
   mkdirSync(bin);
   mkdirSync(dist);
-  writeFileSync(join(dist, "ocr-tool-0.2.0-windows-x64.zip"), "x");
+  writeFileSync(join(dist, "ocr-tool-0.3.0-windows-x64.zip"), "x");
   writeFileSync(join(work, "body.md"), "notes\n");
   writeFileSync(join(work, "step.sh"), releaseScript);
 
@@ -488,7 +488,7 @@ function runBranch(viewRc: number): BranchResult {
   };
 }
 
-const archive = "dist/ocr-tool-0.2.0-windows-x64.zip";
+const archive = "dist/ocr-tool-0.3.0-windows-x64.zip";
 const title = "v9.9.9 Release of ocr-tool";
 
 const created = runBranch(1);
