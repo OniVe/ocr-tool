@@ -16,6 +16,11 @@
 
 # Local internal notes and scratch artifacts (never published)
 /audit-*/
+/audit-*.md
+/case-*.md
+/risks-*.md
+/.env
+*.env
 /handoff-*.md
 /decisions-*.md
 /reports/
