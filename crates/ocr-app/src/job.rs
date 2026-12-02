@@ -2883,6 +2883,7 @@ mod tests {
             base_fields: std::collections::BTreeMap::new(),
             coverage_files: Vec::new(),
             page_replacements: Vec::new(),
+            targeted_tables: Vec::new(),
         };
         let output = build_document_output_with_quality(
             "x.png",

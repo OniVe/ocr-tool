@@ -156,6 +156,27 @@ pub struct CoveragePassPage {
     pub recovered_fields: Vec<String>,
 }
 
+/// One targeted table crop considered after a rejected full-page retry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetedTableReport {
+    pub page: u32,
+    /// Stable table block id (`p1-37`) from the completeness warning.
+    pub table: String,
+    pub bbox: [u32; 4],
+    /// `rows`, `totals` or `rows+totals`.
+    pub kind: String,
+    /// Horizontal bands OCR'd for this table.
+    pub bands: usize,
+    pub requests: u32,
+    pub old_rows: usize,
+    pub new_rows: usize,
+    pub old_totals: bool,
+    pub new_totals: bool,
+    pub applied: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
 /// Full-page retry stage: trigger, comparison and applied replacements.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CoveragePassReport {
@@ -163,6 +184,8 @@ pub struct CoveragePassReport {
     pub mode: String,
     #[serde(default)]
     pub pages: Vec<CoveragePassPage>,
+    #[serde(default)]
+    pub targeted: Vec<TargetedTableReport>,
     #[serde(default)]
     pub requests: u32,
     #[serde(default)]
@@ -397,6 +420,11 @@ impl QualityReport {
             .as_ref()
             .map(|report| report.pages.iter().filter(|page| page.applied).count())
             .unwrap_or(0);
+        let targeted_tables = self
+            .coverage_pass
+            .as_ref()
+            .map(|report| report.targeted.iter().filter(|table| table.applied).count())
+            .unwrap_or(0);
         QualitySummary {
             status: self.status(),
             warnings: self.warnings.len(),
@@ -404,6 +432,7 @@ impl QualityReport {
             coverage,
             regions,
             coverage_pass,
+            targeted_tables,
         }
     }
 
@@ -484,6 +513,9 @@ pub struct QualitySummary {
     /// Pages actually replaced by the coverage pass.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub coverage_pass: usize,
+    /// Tables actually merged by targeted crops.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub targeted_tables: usize,
 }
 
 fn is_zero(value: &usize) -> bool {
@@ -614,6 +646,20 @@ mod tests {
                 applied: true,
                 recovered_fields: vec!["buyer_inn".to_string()],
             }],
+            targeted: vec![TargetedTableReport {
+                page: 1,
+                table: "p1-37".to_string(),
+                bbox: [61, 390, 2142, 1425],
+                kind: "rows".to_string(),
+                bands: 3,
+                requests: 3,
+                old_rows: 13,
+                new_rows: 17,
+                old_totals: false,
+                new_totals: true,
+                applied: true,
+                warnings: Vec::new(),
+            }],
             requests: 1,
             elapsed_ms: 12,
             warnings: Vec::new(),
@@ -622,7 +668,9 @@ mod tests {
         let value = serde_json::to_value(&report).unwrap();
         assert_eq!(value["coverage_pass"]["enabled"], true);
         assert_eq!(value["coverage_pass"]["pages"][0]["applied"], true);
+        assert_eq!(value["coverage_pass"]["targeted"][0]["applied"], true);
         assert_eq!(report.summary(None).coverage_pass, 1);
+        assert_eq!(report.summary(None).targeted_tables, 1);
         assert_eq!(report.status(), QualityStatus::Pass);
     }
 

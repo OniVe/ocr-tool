@@ -9,10 +9,10 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use ocr_core::{
-    detect_table_columns, extract_fields, html_table_grid, now_rfc3339, parse_layout_blocks,
-    run_checks, CheckStatus, Confidence, DetailPass, DetailReport, FieldCandidate, FieldKind,
-    FieldReport, LayoutBlock, LogLevel, PageQualityStats, QualityReport, QualitySettings,
-    QualitySummary, Rotation, TableGrid,
+    detect_table_columns, extract_fields, html_table_grid, html_to_text, now_rfc3339,
+    parse_layout_blocks, run_checks, CheckStatus, Confidence, DetailPass, DetailReport,
+    FieldCandidate, FieldKind, FieldReport, LayoutBlock, LogLevel, PageQualityStats, QualityReport,
+    QualitySettings, QualitySummary, Rotation, TableGrid,
 };
 use ocr_engine::OcrServer;
 use ocr_pdf::PdfRenderer;
@@ -81,6 +81,8 @@ pub struct DocumentQuality {
     pub coverage_files: Vec<String>,
     /// First-pass page content replaced by the coverage pass.
     pub page_replacements: Vec<crate::coverage::PageReplacement>,
+    /// Table grids merged by targeted crops after a rejected full-page retry.
+    pub targeted_tables: Vec<crate::coverage::TargetedTable>,
 }
 
 impl DocumentQuality {
@@ -214,6 +216,7 @@ pub fn analyze_first_pass(
         base_fields: merged_fields,
         coverage_files: Vec::new(),
         page_replacements: Vec::new(),
+        targeted_tables: Vec::new(),
     }
 }
 
@@ -296,12 +299,30 @@ pub fn analyze_document(
         cancel,
         log,
     );
+    let mut coverage_changed = false;
     if !coverage.replacements.is_empty() {
         crate::coverage::apply_replacements(
             &mut current_pages,
             &mut current_jpegs,
             &coverage.replacements,
         );
+        coverage_changed = true;
+    }
+    for table in &coverage.targeted {
+        let Some(page) = current_pages
+            .iter_mut()
+            .find(|page| page.source_index == table.source_index)
+        else {
+            continue;
+        };
+        let Some(block) = page.blocks.get_mut(table.block_index) else {
+            continue;
+        };
+        block.content = table.html.clone();
+        block.text = html_to_text(&table.html);
+        coverage_changed = true;
+    }
+    if coverage_changed {
         quality = analyze_first_pass(
             &file.display().to_string(),
             &current_pages,
@@ -309,6 +330,7 @@ pub fn analyze_document(
             base_dpi,
         );
         quality.page_replacements = coverage.replacements.clone();
+        quality.targeted_tables = coverage.targeted.clone();
     }
     if coverage.report.requests > 0 {
         let replaced = coverage
@@ -401,6 +423,8 @@ pub fn analyze_document(
         }
     }
 
+    append_targeted_replacements(&mut quality);
+
     if settings.completeness {
         let refs: Vec<&[u8]> = current_jpegs.iter().map(Vec::as_slice).collect();
         match crate::completeness::analyze_completeness(
@@ -441,6 +465,30 @@ pub fn analyze_document(
         }
     }
     Ok(quality)
+}
+
+fn append_targeted_replacements(quality: &mut DocumentQuality) {
+    let targeted = quality.targeted_tables.clone();
+    for table in targeted {
+        let Some(page) = quality
+            .pages
+            .iter_mut()
+            .find(|page| page.page_number == table.page_number)
+        else {
+            continue;
+        };
+        if page
+            .table_replacements
+            .iter()
+            .any(|replacement| replacement.block_index == table.block_index)
+        {
+            continue;
+        }
+        page.table_replacements.push(TableReplacement {
+            block_index: table.block_index,
+            html: table.html,
+        });
+    }
 }
 
 fn completeness_coverage(report: &ocr_core::CompletenessReport) -> Option<f64> {

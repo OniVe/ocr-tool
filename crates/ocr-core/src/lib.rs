@@ -47,7 +47,7 @@ pub use quality::{
     FieldCandidateEntry, FieldHit, FieldKind, FieldReport, FusedField, FusedTable,
     PageQualityStats, QualityCheck, QualityReport, QualityStatus, QualitySummary, Quantity, Region,
     RegionKind, RegionReport, TableCandidate, TableCandidateSummary, TableColumns, TableReport,
-    UncoveredRegion, QUALITY_JSON_SCHEMA,
+    TargetedTableReport, UncoveredRegion, QUALITY_JSON_SCHEMA,
 };
 pub use rotation::Rotation;
 pub use table::{html_table_grid, normalize_cell_text, table_to_csv, TableCell, TableGrid};

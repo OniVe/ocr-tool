@@ -220,10 +220,25 @@ fn document_missing_fields(report: &QualityReport, pages: &[PageQualityInput]) -
             .checks
             .iter()
             .any(|check| check.id == "table_total" || check.id.ends_with("_total"))
+        && !pages_have_totals_row(pages)
     {
         missing.push("table_totals".to_string());
     }
     missing
+}
+
+fn pages_have_totals_row(pages: &[PageQualityInput]) -> bool {
+    pages
+        .iter()
+        .flat_map(|page| page.blocks.iter())
+        .filter(|block| block.label.eq_ignore_ascii_case("table"))
+        .filter_map(|block| html_table_grid(&block.content))
+        .any(|grid| {
+            (0..grid.height()).any(|row| {
+                let text = first_text(&grid, row).to_lowercase();
+                text.contains("всего") || text.contains("итого") || text.contains("к оплате")
+            })
+        })
 }
 
 fn text_density_warnings(page: &PageQualityInput) -> Vec<String> {

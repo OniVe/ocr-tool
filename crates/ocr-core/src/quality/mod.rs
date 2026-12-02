@@ -33,5 +33,5 @@ pub use report::{
     CheckStatus, CompletenessPage, CompletenessReport, Confidence, CoveragePassPage,
     CoveragePassReport, DetailReport, FieldCandidate, FieldReport, PageQualityStats, QualityCheck,
     QualityReport, QualityStatus, QualitySummary, RegionReport, TableCandidateSummary, TableReport,
-    UncoveredRegion, QUALITY_JSON_SCHEMA,
+    TargetedTableReport, UncoveredRegion, QUALITY_JSON_SCHEMA,
 };
