@@ -91,6 +91,11 @@ everything runs offline.
 - **Orientation.** `--rotate auto` (default) detects sideways scans and rotates
   them 90° counterclockwise; use `right` for the opposite direction and the
   manual `180` for upside-down pages (auto does not guess 180°).
+- **Quality control.** A post-processing pass writes `<stem>_quality.json`,
+  validates INN/KPP and table arithmetic, re-reads tables and headers at extra
+  scales (`--detail-pass`), maps page coverage to
+  `<stem>_quality_cover_p<N>.png`, and retries under-covered pages at 2×
+  resolution (`--coverage-pass`) with targeted table crops as a fallback.
 - **Markdown, HTML and JSON.** Standalone UTF-8 HTML (`lang="ru"`, sanitized with
   ammonia), Markdown with page markers, and layout JSON with bboxes and block
   ids.
@@ -112,12 +117,12 @@ everything runs offline.
 
 ### Status
 
-Version **0.2.0**. Locally built and tested on **Windows 11 x64**, Rust 1.99
+Version **0.3.0**. Locally built and tested on **Windows 11 x64**, Rust 1.99
 MSVC, NVIDIA RTX 3060 12 GB (Vulkan build), llama.cpp **b12535**, PDFium
-**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. The **246**
-workspace tests pass on Windows (**248** on Unix: two platform-only tests);
+**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. The **400**
+workspace tests pass on Windows (**402** on Unix: two platform-only tests);
 Linux and macOS are covered by the CI matrix
-(`.github/workflows/ci.yml`), not local hardware. The v0.2.0 archives are
+(`.github/workflows/ci.yml`), not local hardware. The v0.3.0 archives are
 **unsigned**, but ship with `SHA256SUMS` and GitHub build provenance
 attestations; there is no installer.
 
@@ -161,7 +166,7 @@ download it explicitly on request.
 
 1. Download the latest release from
    [Releases](https://github.com/onive/ocr-tool/releases):
-   `ocr-tool-0.2.0-windows-x64.zip` for Windows, a `.tar.gz` archive for
+   `ocr-tool-0.3.0-windows-x64.zip` for Windows, a `.tar.gz` archive for
    Linux/macOS.
 2. Unpack it anywhere — there is no installer and no admin rights are needed.
 3. Run `ocr-tool-gui.exe` (Windows) or the GUI binary from the unpacked folder.
@@ -299,8 +304,8 @@ ocr-tool ocr <inputs...> -o <dir>
     [--detail-max-requests 6] [--detail-apply all|table|header|report]
     [--quality-checks on|off] [--quality-report json|md|all|off]
     [--detail-on-cpu skip|allow]
-    [--completeness on|off] [--coverage-image on|off]
-    [--fail-on-quality off|warn|fail]
+    [--completeness on|off] [--coverage-pass auto|always|off]
+    [--coverage-image on|off] [--fail-on-quality off|warn|fail]
 
 ocr-tool doctor [--model-dir PATH] [--llama-dir PATH] [--json]
 ocr-tool models download [--dir PATH] [--force]
@@ -339,8 +344,15 @@ ocr-tool gui
   model `finish_reason`/repetition health, table completeness and required-field
   warnings. It makes no extra OCR requests. `--coverage-image on|off` (default
   on) writes `<stem>_quality_cover_p<N>.png` with green block boxes and red
-  uncovered regions. `--fail-on-quality off|warn|fail` (default off) optionally
-  turns those quality statuses into exit code `3`.
+  uncovered regions.
+- `--coverage-pass auto|always|off` (default `auto`) retries pages with
+  actionable completeness issues at 2× the base DPI (cap 600) and keeps the
+  retry only when coverage, financial rows/totals, recovered fields or text
+  completeness measurably improve. `always` retries every selected page, `off`
+  disables the retry; the budget is one retry per page and three pages per
+  document. Targeted 600 dpi table crops recover rows and totals that the
+  full-page retry misses. `--fail-on-quality off|warn|fail` (default off)
+  optionally turns those quality statuses into exit code `3`.
 - Progress is written to **stderr**; the final result (or `--json` report) goes
   to **stdout**. A selected-page list shorter than the document prints
   `page 9/11 (selected 1/3)`, not `page 9/3`.
@@ -423,9 +435,11 @@ detail pass never edits a low-confidence value: the original stays and the
 report explains why. When completeness is enabled, the report adds a
 `completeness` block with per-page ink coverage, uncovered regions, text-density
 and model-health warnings, table issues and missing requisites; the top-level
-status includes it, and coverage PNG paths are recorded there. `--quality-report
-off` disables the file, `md`/`all` add a «ПРОВЕРКИ» section to Markdown/HTML, and
-`--quality-checks off` keeps the detail pass but skips validation.
+status includes it, and coverage PNG paths are recorded there. The same report
+records the coverage retry (`coverage_pass`) and targeted table crops
+(`targeted_tables`). `--quality-report off` disables the file, `md`/`all` add a
+«ПРОВЕРКИ» section to Markdown/HTML, and `--quality-checks off` keeps the detail
+pass but skips validation.
 
 `--extract-blocks` controls per-block files (default `none`):
 
@@ -641,6 +655,8 @@ protect them accordingly.
   Quality/Fast profiles, two pages at once, model preload.
 - [x] 0.2.0 — paste an image from the clipboard in the GUI; release
   `SHA256SUMS`/`.sha256` sidecars and build provenance attestations.
+- [x] 0.3.0 — auto orientation, quality checks/detail-pass, completeness,
+  coverage-driven recovery.
 - [x] CI test/build matrix on Windows, Ubuntu and macOS; release archives with
   the pinned runtime.
 - [x] Release workflow hardening: pinned runtime downloads, `SHA256SUMS`/sidecars
@@ -679,7 +695,7 @@ wall yet — every PR is listed in the repository history.
 
 ```bash
 cargo fmt --all -- --check
-cargo test --workspace   # 246 tests (248 on Unix)
+cargo test --workspace   # 400 tests (402 on Unix)
 cargo build --release
 ```
 

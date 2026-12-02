@@ -92,6 +92,12 @@
   поворачивает их на 90° против часовой стрелки; `right` — для обратного
   направления, `180` — вручную для перевёрнутых страниц (авто не угадывает
   180°).
+- **Контроль качества.** Постобработка пишет `<stem>_quality.json`, проверяет
+  ИНН/КПП и арифметику таблиц, перечитывает таблицы и шапку в увеличенном
+  масштабе (`--detail-pass`), строит карту покрытия
+  `<stem>_quality_cover_p<N>.png` и повторяет страницы с низким покрытием в
+  2× разрешении (`--coverage-pass`), а при необходимости вырезает фрагменты
+  таблицы.
 - **Markdown, HTML и JSON.** Самостоятельный HTML в UTF-8 (`lang="ru"`, очистка
   ammonia), Markdown с маркерами страниц и JSON с bbox, метками и id блоков.
 - **Блоки и assets.** Опциональные PNG-кропы блоков и типизированные файлы
@@ -112,12 +118,12 @@
 
 ### Статус
 
-Версия **0.2.0**. Локально собрано и проверено на **Windows 11 x64**, Rust 1.99
+Версия **0.3.0**. Локально собрано и проверено на **Windows 11 x64**, Rust 1.99
 MSVC, NVIDIA RTX 3060 12 ГБ (сборка Vulkan), llama.cpp **b12535**, PDFium
-**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. **246** тестов
-workspace проходит на Windows (**248** на Unix: два платформенных теста);
+**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. **400** тестов
+workspace проходит на Windows (**402** на Unix: два платформенных теста);
 Linux и macOS проверяются в CI-матрице
-(`.github/workflows/ci.yml`), а не на локальном железе. Архивы v0.2.0 **без
+(`.github/workflows/ci.yml`), а не на локальном железе. Архивы v0.3.0 **без
 подписи**, но с `SHA256SUMS` и build provenance attestations GitHub;
 установщика нет.
 
@@ -161,7 +167,7 @@ Q8_0).
 
 1. Скачайте последний релиз из
    [Releases](https://github.com/onive/ocr-tool/releases):
-   `ocr-tool-0.2.0-windows-x64.zip` для Windows, `.tar.gz` — для Linux/macOS.
+   `ocr-tool-0.3.0-windows-x64.zip` для Windows, `.tar.gz` — для Linux/macOS.
 2. Распакуйте в любую папку — установщика нет, права администратора не нужны.
 3. Запустите `ocr-tool-gui.exe` (Windows) или GUI-бинарник из распакованной
    папки.
@@ -300,8 +306,8 @@ ocr-tool ocr <inputs...> -o <dir>
     [--detail-max-requests 6] [--detail-apply all|table|header|report]
     [--quality-checks on|off] [--quality-report json|md|all|off]
     [--detail-on-cpu skip|allow]
-    [--completeness on|off] [--coverage-image on|off]
-    [--fail-on-quality off|warn|fail]
+    [--completeness on|off] [--coverage-pass auto|always|off]
+    [--coverage-image on|off] [--fail-on-quality off|warn|fail]
 
 ocr-tool doctor [--model-dir PATH] [--llama-dir PATH] [--json]
 ocr-tool models download [--dir PATH] [--force]
@@ -341,7 +347,14 @@ ocr-tool gui
   здоровье ответа (`finish_reason`, повторы), полноту таблиц и обязательных
   реквизитов. Дополнительных OCR-запросов нет. `--coverage-image on|off` (по
   умолчанию on) пишет `<stem>_quality_cover_p<N>.png` с зелёными рамками блоков
-  и красными непокрытыми областями. `--fail-on-quality off|warn|fail` (по
+  и красными непокрытыми областями.
+- `--coverage-pass auto|always|off` (по умолчанию `auto`) повторяет страницы с
+  проблемами полноты в 2× базовом DPI (потолок 600) и оставляет повтор, только
+  если покрытие, строки/итоги финансовых таблиц, найденные поля или полнота
+  текста заметно улучшились. `always` повторяет каждую выбранную страницу,
+  `off` отключает повтор; бюджет — один повтор на страницу и три страницы на
+  документ. Целевые кропы таблицы в 600 dpi возвращают строки и итоги, которые
+  пропустил полноразмерный повтор. `--fail-on-quality off|warn|fail` (по
   умолчанию off) при желании превращает статус качества в код выхода `3`.
 - Прогресс — в **stderr**, итог или JSON-отчёт — в **stdout**. Если выбрана
   часть страниц, печатается `page 9/11 (selected 1/3)`, а не `page 9/3`.
@@ -423,9 +436,10 @@ HTML очищается ammonia, содержит `<meta charset="utf-8">` и `l
 `completeness`: покрытие чернил по страницам, непокрытые области, плотность
 текста, здоровье ответа, проблемы таблиц и пропущенные реквизиты; статус
 верхнего уровня учитывает его, а пути PNG карты покрытия записываются там же.
-`--quality-report off` отключает файл, `md`/`all` добавляют блок «ПРОВЕРКИ» в
-Markdown/HTML, а `--quality-checks off` оставляет detail-pass, но отключает
-проверки.
+Там же записываются повтор по покрытию (`coverage_pass`) и целевые кропы
+таблицы (`targeted_tables`). `--quality-report off` отключает файл, `md`/`all`
+добавляют блок «ПРОВЕРКИ» в Markdown/HTML, а `--quality-checks off` оставляет
+detail-pass, но отключает проверки.
 
 `--extract-blocks` управляет файлами блоков (по умолчанию `none`):
 
@@ -644,6 +658,8 @@ runtime (кнопка GUI **СКАЧАТЬ ДВИЖОК** или `runtime downlo
   профили Качество/Быстро, две страницы одновременно, предзагрузка модели.
 - [x] 0.2.0 — вставка изображения из буфера обмена в GUI; релизные
   `SHA256SUMS`/`.sha256` sidecars и build provenance attestations.
+- [x] 0.3.0 — автоориентация, проверки качества/detail-pass, полнота,
+  восстановление по покрытию.
 - [x] CI-матрица тестов и сборки на Windows, Ubuntu и macOS; релизные архивы с
   закреплённым runtime.
 - [x] Укрепление release workflow: закреплённые загрузки runtime,
@@ -682,7 +698,7 @@ runtime (кнопка GUI **СКАЧАТЬ ДВИЖОК** или `runtime downlo
 
 ```bash
 cargo fmt --all -- --check
-cargo test --workspace   # 246 тестов (248 на Unix)
+cargo test --workspace   # 400 тестов (402 на Unix)
 cargo build --release
 ```
 

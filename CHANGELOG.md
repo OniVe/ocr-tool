@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
 ### Added
 
 - Automatic page orientation before OCR. `--rotate auto` (the default) detects
@@ -37,9 +39,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default; `--completeness off`, `--coverage-image off` and the GUI «Проверять
   полноту» / «Карта покрытия» controls can disable it. `--fail-on-quality
   off|warn|fail` optionally maps the quality status to exit code 3.
+- Coverage-driven second pass. Pages with failed or low ink coverage, missing
+  table rows, a missing totals row in a self-contained financial table, or
+  recoverable invoice/UPD header fields are rendered again at 2× the base DPI
+  (cap 600) and recognized once; only a measurably better page (coverage,
+  financial rows/totals, recovered fields, text completeness) replaces the
+  first pass. `--coverage-pass auto|always|off` selects the trigger (`auto` is
+  the default), with one retry per page and three pages per document. The GUI
+  has a persisted «Повторять проблемные страницы» checkbox, and `quality.json`
+  records `coverage_pass` metrics.
+- Targeted table crop. A table that still warns after the full-page retry is
+  rendered at 3× the base DPI (cap 600) and cropped into overlapping horizontal
+  bands plus a bottom crop extended below the table bbox for totals. Recovered
+  rows are merged only at matching width, and a totals row is added only when
+  the printed value matches the column sum. The original table is kept when
+  nothing improves; `quality.json` records `targeted_tables`.
+- 400 workspace tests (402 on Unix).
 
 ### Fixed
 
+- Field extraction keeps seller and buyer apart by party labels and block
+  proximity: INN/KPP pairs are no longer assigned by global order, an unprinted
+  party stays null, and INNs (10 or 12 digits) must have a valid length and
+  checksum. Document number and date are taken from the title for invoices,
+  UPDs, consignment notes and acts (with an order-number fallback for acts),
+  while certificate, OGRN and passport context is excluded.
 - PDF pages are rasterized with their pixel size rounded up (a 595×842 pt page
   at 192 DPI now renders as 1587×2246 instead of 1586×2245; the old rounded-down
   maximum height forced the rendered width down by one pixel), matching standard
@@ -98,6 +122,7 @@ First public release.
   `docs/signing.md`. It is enabled by repository secrets; the `v0.1.0` assets
   were built without it and are unsigned.
 
-[Unreleased]: https://github.com/onive/ocr-tool/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/onive/ocr-tool/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/onive/ocr-tool/releases/tag/v0.3.0
 [0.2.0]: https://github.com/onive/ocr-tool/releases/tag/v0.2.0
 [0.1.0]: https://github.com/onive/ocr-tool/releases/tag/v0.1.0
