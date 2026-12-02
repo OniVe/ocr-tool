@@ -221,6 +221,54 @@ impl FromStr for DetailPass {
     }
 }
 
+/// When a full-page coverage retry runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CoveragePass {
+    /// Only pages with actionable completeness issues.
+    #[default]
+    Auto,
+    /// Every selected page (still capped by the per-document budget).
+    Always,
+    /// No second OCR attempt.
+    Off,
+}
+
+impl CoveragePass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CoveragePass::Auto => "auto",
+            CoveragePass::Always => "always",
+            CoveragePass::Off => "off",
+        }
+    }
+
+    pub fn enabled(self) -> bool {
+        !matches!(self, CoveragePass::Off)
+    }
+}
+
+impl fmt::Display for CoveragePass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CoveragePass {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(CoveragePass::Auto),
+            "always" | "on" => Ok(CoveragePass::Always),
+            "off" | "none" => Ok(CoveragePass::Off),
+            other => Err(format!(
+                "invalid coverage pass '{other}' (expected auto, always or off)"
+            )),
+        }
+    }
+}
+
 /// Which parts of the content the detail pass may replace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -427,6 +475,8 @@ pub struct QualitySettings {
     pub detail_on_cpu: DetailOnCpu,
     /// Page coverage/health/table/required-field completeness checks.
     pub completeness: bool,
+    /// Retry pages with actionable completeness issues at a higher resolution.
+    pub coverage_pass: CoveragePass,
     /// Write the red/green coverage PNGs.
     pub coverage_image: bool,
     /// CLI exit-code policy; `off` keeps the historical exit codes.
@@ -444,6 +494,7 @@ impl Default for QualitySettings {
             quality_report: QualityReportMode::Json,
             detail_on_cpu: DetailOnCpu::Skip,
             completeness: true,
+            coverage_pass: CoveragePass::Auto,
             coverage_image: true,
             fail_on_quality: FailOnQuality::Off,
         }

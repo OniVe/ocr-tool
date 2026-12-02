@@ -9,9 +9,9 @@ use ocr_app::runtime::{download_runtime, runtime_assets, verify_runtime, Runtime
 use ocr_app::{doctor, download_models, preflight, print_doctor, run_job, JobOptions};
 use ocr_app::{DEFAULT_IMAGE_MAX_TOKENS, FAST_IMAGE_MAX_TOKENS};
 use ocr_core::{
-    default_runtime_dir, resolve_model_dir, BlockExtraction, DetailApply, DetailOnCpu, DetailPass,
-    Device, FailOnQuality, LogLevel, OutputFormat, ProgressEvent, QualityReportMode,
-    QualitySettings, Rotation, MODEL_ENV, RUNTIME_TAG,
+    default_runtime_dir, resolve_model_dir, BlockExtraction, CoveragePass, DetailApply,
+    DetailOnCpu, DetailPass, Device, FailOnQuality, LogLevel, OutputFormat, ProgressEvent,
+    QualityReportMode, QualitySettings, Rotation, MODEL_ENV, RUNTIME_TAG,
 };
 
 #[derive(Parser)]
@@ -207,6 +207,16 @@ struct OcrArgs {
     )]
     completeness: bool,
 
+    /// Retry pages with actionable completeness issues at a higher resolution:
+    /// auto (only problem pages), always (every selected page) or off
+    #[arg(
+        long,
+        default_value = "auto",
+        value_name = "auto|always|off",
+        value_parser = parse_coverage_pass
+    )]
+    coverage_pass: CoveragePass,
+
     /// Write red/green page coverage PNGs
     #[arg(
         long,
@@ -327,6 +337,10 @@ fn parse_rotation(value: &str) -> Result<Rotation, String> {
 }
 
 fn parse_detail_pass(value: &str) -> Result<DetailPass, String> {
+    value.parse()
+}
+
+fn parse_coverage_pass(value: &str) -> Result<CoveragePass, String> {
     value.parse()
 }
 
@@ -454,6 +468,7 @@ fn run_ocr(args: OcrArgs) -> Result<i32> {
             quality_report: args.quality_report,
             detail_on_cpu: args.detail_on_cpu,
             completeness: args.completeness,
+            coverage_pass: args.coverage_pass,
             coverage_image: args.coverage_image,
             fail_on_quality: args.fail_on_quality,
         },
@@ -996,6 +1011,8 @@ mod tests {
             "all",
             "--detail-on-cpu",
             "allow",
+            "--coverage-pass",
+            "always",
         ])
         .unwrap();
         match cli.command {
@@ -1007,6 +1024,7 @@ mod tests {
                 assert!(!args.quality_checks);
                 assert_eq!(args.quality_report, QualityReportMode::All);
                 assert_eq!(args.detail_on_cpu, DetailOnCpu::Allow);
+                assert_eq!(args.coverage_pass, CoveragePass::Always);
             }
             _ => panic!("expected ocr"),
         }
@@ -1022,6 +1040,7 @@ mod tests {
             vec!["--quality-checks", "maybe"],
             vec!["--quality-report", "pdf"],
             vec!["--detail-on-cpu", "always"],
+            vec!["--coverage-pass", "sometimes"],
         ] {
             let mut argv = vec!["ocr-tool", "ocr", "a.pdf"];
             argv.extend(args.iter().copied());
@@ -1057,11 +1076,13 @@ mod tests {
                     quality_report: args.quality_report,
                     detail_on_cpu: args.detail_on_cpu,
                     completeness: args.completeness,
+                    coverage_pass: args.coverage_pass,
                     coverage_image: args.coverage_image,
                     fail_on_quality: args.fail_on_quality,
                 };
                 assert_eq!(settings.detail_pass, DetailPass::Off);
                 assert_eq!(settings.quality_report, QualityReportMode::Md);
+                assert_eq!(settings.coverage_pass, CoveragePass::Auto);
                 assert_eq!(settings.extra_scales(), Vec::<u32>::new());
                 assert!(settings.validate().is_ok());
             }

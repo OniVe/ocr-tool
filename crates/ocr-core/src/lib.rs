@@ -20,8 +20,8 @@ pub mod table;
 pub use config::{
     app_data_dir, default_model_dir, default_runtime_dir, discover_model_paths, model_dir_source,
     parse_detail_scales, platform_tag, resolve_model_dir, runtime_dir_names, BlockExtraction,
-    DetailApply, DetailOnCpu, DetailPass, Device, FailOnQuality, ModelPaths, OutputFormat,
-    QualityReportMode, QualitySettings, DEFAULT_MMPROJ_FILE, DEFAULT_MODEL_FILE,
+    CoveragePass, DetailApply, DetailOnCpu, DetailPass, Device, FailOnQuality, ModelPaths,
+    OutputFormat, QualityReportMode, QualitySettings, DEFAULT_MMPROJ_FILE, DEFAULT_MODEL_FILE,
     DEFAULT_MODEL_SUBDIR, LLAMA_ENV, MODEL_ENV, PDFIUM_ENV, RUNTIME_TAG,
 };
 pub use html::{
@@ -42,11 +42,12 @@ pub use quality::{
     inn_valid, kpp_valid, map_bbox_to_image, normalize_field, normalize_tax_id, otsu_threshold,
     parse_date, parse_money_kopecks, parse_price_ten_thousandths, parse_quantity_milli,
     parse_quantity_ten_thousandths, parse_rate_hundredths, quantity_variants, run_checks,
-    select_regions, CheckStatus, CompletenessPage, CompletenessReport, Confidence, DetailReport,
-    ExtractedFields, FieldCandidate, FieldCandidateEntry, FieldHit, FieldKind, FieldReport,
-    FusedField, FusedTable, PageQualityStats, QualityCheck, QualityReport, QualityStatus,
-    QualitySummary, Quantity, Region, RegionKind, RegionReport, TableCandidate,
-    TableCandidateSummary, TableColumns, TableReport, UncoveredRegion, QUALITY_JSON_SCHEMA,
+    select_regions, CheckStatus, CompletenessPage, CompletenessReport, Confidence,
+    CoveragePassPage, CoveragePassReport, DetailReport, ExtractedFields, FieldCandidate,
+    FieldCandidateEntry, FieldHit, FieldKind, FieldReport, FusedField, FusedTable,
+    PageQualityStats, QualityCheck, QualityReport, QualityStatus, QualitySummary, Quantity, Region,
+    RegionKind, RegionReport, TableCandidate, TableCandidateSummary, TableColumns, TableReport,
+    UncoveredRegion, QUALITY_JSON_SCHEMA,
 };
 pub use rotation::Rotation;
 pub use table::{html_table_grid, normalize_cell_text, table_to_csv, TableCell, TableGrid};

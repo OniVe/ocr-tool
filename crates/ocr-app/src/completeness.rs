@@ -28,11 +28,11 @@ pub struct CompletenessOutcome {
     pub files: Vec<String>,
 }
 
-struct CoverageMetrics {
-    ink_fraction: f64,
-    covered_ink_fraction: f64,
-    regions: Vec<UncoveredRegion>,
-    overlay: RgbImage,
+pub(crate) struct CoverageMetrics {
+    pub(crate) ink_fraction: f64,
+    pub(crate) covered_ink_fraction: f64,
+    pub(crate) regions: Vec<UncoveredRegion>,
+    pub(crate) overlay: RgbImage,
 }
 
 /// Run all completeness checks. `page_jpegs` must be parallel to `pages`; a
@@ -459,7 +459,7 @@ fn model_health(page: &PageQualityInput, ink_fraction: f64) -> Vec<String> {
     health
 }
 
-fn analyze_coverage(
+pub(crate) fn analyze_coverage(
     jpeg: &[u8],
     page_width: u32,
     page_height: u32,

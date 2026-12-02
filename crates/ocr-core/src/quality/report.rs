@@ -138,6 +138,41 @@ pub struct RegionReport {
     pub bbox: [u32; 4],
 }
 
+/// One page considered by the coverage pass.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CoveragePassPage {
+    pub page: u32,
+    /// Actionable signal(s) that triggered the retry.
+    pub reason: String,
+    pub old_coverage: f64,
+    pub new_coverage: f64,
+    pub old_rows: usize,
+    pub new_rows: usize,
+    pub old_totals: bool,
+    pub new_totals: bool,
+    /// Whether the retried page replaced the first-pass content.
+    pub applied: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovered_fields: Vec<String>,
+}
+
+/// Full-page retry stage: trigger, comparison and applied replacements.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CoveragePassReport {
+    pub enabled: bool,
+    pub mode: String,
+    #[serde(default)]
+    pub pages: Vec<CoveragePassPage>,
+    #[serde(default)]
+    pub requests: u32,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetailReport {
     pub enabled: bool,
@@ -251,6 +286,8 @@ pub struct QualityReport {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub completeness: Option<CompletenessReport>,
+    #[serde(default)]
+    pub coverage_pass: Option<CoveragePassReport>,
 }
 
 impl Serialize for QualityReport {
@@ -259,7 +296,7 @@ impl Serialize for QualityReport {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("QualityReport", 11)?;
+        let mut state = serializer.serialize_struct("QualityReport", 12)?;
         state.serialize_field("schema", &self.schema)?;
         state.serialize_field("source", &self.source)?;
         state.serialize_field("generated_at", &self.generated_at)?;
@@ -278,6 +315,9 @@ impl Serialize for QualityReport {
         state.serialize_field("warnings", &self.warnings)?;
         if let Some(completeness) = &self.completeness {
             state.serialize_field("completeness", completeness)?;
+        }
+        if let Some(coverage_pass) = &self.coverage_pass {
+            state.serialize_field("coverage_pass", coverage_pass)?;
         }
         state.end()
     }
@@ -300,6 +340,7 @@ impl QualityReport {
             checks: Vec::new(),
             warnings: Vec::new(),
             completeness: None,
+            coverage_pass: None,
         }
     }
 
@@ -351,12 +392,18 @@ impl QualityReport {
                     .sum()
             })
             .unwrap_or(0);
+        let coverage_pass = self
+            .coverage_pass
+            .as_ref()
+            .map(|report| report.pages.iter().filter(|page| page.applied).count())
+            .unwrap_or(0);
         QualitySummary {
             status: self.status(),
             warnings: self.warnings.len(),
             report: report_path,
             coverage,
             regions,
+            coverage_pass,
         }
     }
 
@@ -434,6 +481,9 @@ pub struct QualitySummary {
     /// Total uncovered regions across pages.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub regions: usize,
+    /// Pages actually replaced by the coverage pass.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub coverage_pass: usize,
 }
 
 fn is_zero(value: &usize) -> bool {
@@ -544,6 +594,36 @@ mod tests {
         let value = serde_json::to_value(&report).unwrap();
         assert_eq!(value["completeness"]["status"], "warn");
         assert_eq!(value["status"], "warn");
+    }
+
+    #[test]
+    fn coverage_pass_is_serialized_and_counted_in_the_summary() {
+        let mut report = sample();
+        report.coverage_pass = Some(CoveragePassReport {
+            enabled: true,
+            mode: "auto".to_string(),
+            pages: vec![CoveragePassPage {
+                page: 1,
+                reason: "coverage 20.5%".to_string(),
+                old_coverage: 0.205,
+                new_coverage: 0.98,
+                old_rows: 0,
+                new_rows: 7,
+                old_totals: false,
+                new_totals: true,
+                applied: true,
+                recovered_fields: vec!["buyer_inn".to_string()],
+            }],
+            requests: 1,
+            elapsed_ms: 12,
+            warnings: Vec::new(),
+            skipped: Vec::new(),
+        });
+        let value = serde_json::to_value(&report).unwrap();
+        assert_eq!(value["coverage_pass"]["enabled"], true);
+        assert_eq!(value["coverage_pass"]["pages"][0]["applied"], true);
+        assert_eq!(report.summary(None).coverage_pass, 1);
+        assert_eq!(report.status(), QualityStatus::Pass);
     }
 
     #[test]

@@ -30,7 +30,8 @@ pub use money::{
 pub use otsu::otsu_threshold;
 pub use regions::{map_bbox_to_image, select_regions, Region, RegionKind};
 pub use report::{
-    CheckStatus, CompletenessPage, CompletenessReport, Confidence, DetailReport, FieldCandidate,
-    FieldReport, PageQualityStats, QualityCheck, QualityReport, QualityStatus, QualitySummary,
-    RegionReport, TableCandidateSummary, TableReport, UncoveredRegion, QUALITY_JSON_SCHEMA,
+    CheckStatus, CompletenessPage, CompletenessReport, Confidence, CoveragePassPage,
+    CoveragePassReport, DetailReport, FieldCandidate, FieldReport, PageQualityStats, QualityCheck,
+    QualityReport, QualityStatus, QualitySummary, RegionReport, TableCandidateSummary, TableReport,
+    UncoveredRegion, QUALITY_JSON_SCHEMA,
 };

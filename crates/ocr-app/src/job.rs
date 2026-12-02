@@ -858,6 +858,19 @@ fn process_document(
                 &mut quality_log,
             )?
         };
+        for replacement in &quality.page_replacements {
+            let Some(page) = pages
+                .iter_mut()
+                .find(|page| page.source_index == replacement.source_index)
+            else {
+                continue;
+            };
+            page.html = replacement.html.clone();
+            page.jpeg = replacement.jpeg.clone();
+            page.width = replacement.width;
+            page.height = replacement.height;
+            page.finish_reason = replacement.finish_reason.clone();
+        }
         if options.quality.quality_checks {
             events(ProgressEvent::Log {
                 level: ocr_core::LogLevel::Info,
@@ -2869,6 +2882,7 @@ mod tests {
             tables: Vec::new(),
             base_fields: std::collections::BTreeMap::new(),
             coverage_files: Vec::new(),
+            page_replacements: Vec::new(),
         };
         let output = build_document_output_with_quality(
             "x.png",

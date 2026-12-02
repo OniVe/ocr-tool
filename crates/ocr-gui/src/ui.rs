@@ -178,6 +178,11 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
             "Find uncovered blocks, empty tables, truncated responses and missing requisites.",
             "查找未覆盖区块、空表格、被截断的响应和缺失要件。",
         ),
+        "Повторять проблемные страницы" => ("Retry problem pages", "重试有问题的页面"),
+        "При проблемах покрытия, пропущенных строках или итогах распознавать страницу ещё раз в удвоенном разрешении и оставлять результат, только если он лучше." => (
+            "When coverage, table rows or totals are missing, recognize the page again at twice the resolution and keep the result only when it is better.",
+            "当覆盖、表格行或合计缺失时，以双倍分辨率再次识别该页，并仅在结果更好时保留。",
+        ),
         "Карта покрытия" => ("Coverage map", "覆盖图"),
         "Сохранять PNG с зелёными блоками и красными непокрытыми областями." => (
             "Save a PNG with green blocks and red uncovered regions.",
@@ -3452,6 +3457,17 @@ fn advanced_grid(app: &mut OcrApp, ui: &mut egui::Ui) {
                 }
                 if check_row(
                     ui,
+                    &mut app.quality_coverage_pass,
+                    tr(app.lang, "Повторять проблемные страницы"),
+                    tr(
+                        app.lang,
+                        "При проблемах покрытия, пропущенных строках или итогах распознавать страницу ещё раз в удвоенном разрешении и оставлять результат, только если он лучше.",
+                    ),
+                ) {
+                    app.save_prefs();
+                }
+                if check_row(
+                    ui,
                     &mut app.quality_coverage_image,
                     tr(app.lang, "Карта покрытия"),
                     tr(
@@ -4460,6 +4476,7 @@ impl OcrApp {
                 DetailOnCpu::Skip.as_str().to_string()
             }),
             completeness: Some(self.quality_completeness),
+            coverage_pass: Some(self.quality_coverage_pass),
             coverage_image: Some(self.quality_coverage_image),
         });
     }

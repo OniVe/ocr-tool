@@ -368,6 +368,46 @@ fn extract_tax_ids(blocks: &[LayoutBlock], fields: &mut ExtractedFields) {
             buyer = Some(candidate.clone());
         }
     }
+    // TORG-12 prints the buyer as "Грузополучатель"/"Плательщик" rather than
+    // "Покупатель". Fill a missing buyer from that explicit consignee block;
+    // never reuse the seller's INN.
+    if buyer.is_none() {
+        for (index, block) in blocks.iter().enumerate() {
+            let lower = block.text.to_lowercase();
+            if !(lower.contains("грузополучател") || lower.contains("плательщик"))
+            {
+                continue;
+            }
+            let Some(inn) = LABELED_INN_RE
+                .captures(&block.text)
+                .and_then(|capture| capture.get(1))
+                .map(|value| value.as_str())
+                .filter(|value| super::inn::inn_valid(value))
+            else {
+                continue;
+            };
+            if seller
+                .as_ref()
+                .map(|candidate| candidate.inn == inn)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let kpp = LABELED_KPP_RE
+                .captures(&block.text)
+                .and_then(|capture| capture.get(1))
+                .map(|value| value.as_str())
+                .filter(|value| kpp_valid(value))
+                .map(str::to_string);
+            buyer = Some(TaxCandidate {
+                party: Some(Party::Buyer),
+                inn: inn.to_string(),
+                kpp,
+                block_index: index,
+            });
+            break;
+        }
+    }
     if let (Some(seller_candidate), Some(buyer_candidate)) = (&seller, &buyer) {
         if seller_candidate.inn == buyer_candidate.inn {
             buyer = None;
@@ -581,6 +621,37 @@ fn extract_invoice(blocks: &[LayoutBlock], fields: &mut ExtractedFields) {
             break;
         }
     }
+    // The TORG-12 number/date table is printed *above* the "Товарная
+    // накладная" heading. Read the explicit labeled row only, so a certificate
+    // number elsewhere on the form cannot become the document number.
+    if number.is_empty() || date.is_none() {
+        for offset in 1..=5 {
+            let Some(index) = title_index.checked_sub(offset) else {
+                break;
+            };
+            let Some(block) = blocks.get(index) else {
+                continue;
+            };
+            let lower = block.text.to_lowercase();
+            if title_noise(&block.text) || !lower.contains("номер документа") {
+                continue;
+            }
+            if number.is_empty() {
+                if let Some((candidate, candidate_date)) = number_and_date(&block.text) {
+                    number = candidate;
+                    if date.is_none() {
+                        date = candidate_date;
+                    }
+                }
+            }
+            if date.is_none() {
+                date = find_date(&block.text).map(|(date, _)| date);
+            }
+            if !number.is_empty() && date.is_some() {
+                break;
+            }
+        }
+    }
     // Acts often print their identifier in a preceding order block
     // (`Заказ-наряд № …`); use it only when the act title has no own number.
     if number.is_empty() && (title_kind == "act" || title_kind == "consignment") {
@@ -692,6 +763,12 @@ fn extract_basis(blocks: &[LayoutBlock], fields: &mut ExtractedFields) {
             let Some(candidate) = blocks.get(index + offset) else {
                 break;
             };
+            let lower = candidate.text.to_lowercase();
+            // The TORG-12 number/date box is a document title, not a basis.
+            if lower.contains("номер документа") || lower.contains("дата составления")
+            {
+                continue;
+            }
             if let Some((number, date)) = number_and_date(&candidate.text) {
                 fields.insert(
                     FieldKind::BasisNumber,
@@ -744,6 +821,23 @@ fn extract_result_dates(blocks: &[LayoutBlock], fields: &mut ExtractedFields) {
 }
 
 fn number_and_date(text: &str) -> Option<(String, Option<String>)> {
+    if let Some(capture) = DOC_LABEL_RE.captures(text) {
+        let number = capture.get(1)?.as_str().trim().to_string();
+        let date = find_date(text).map(|(date, _)| date);
+        if !number.is_empty() {
+            return Some((number, date));
+        }
+    }
+    if let Some(capture) = BILL_NUMBER_OT_RE.captures(text) {
+        let number = capture.get(1)?.as_str().trim().to_string();
+        let date = capture
+            .get(2)
+            .and_then(|value| find_date(value.as_str()))
+            .map(|(date, _)| date);
+        if !number.is_empty() {
+            return Some((number, date));
+        }
+    }
     if let Some(capture) = NO_OT_RE.captures(text) {
         let number = capture.get(1)?.as_str().trim().to_string();
         let date = capture
@@ -995,6 +1089,18 @@ static NO_OT_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid number/date regex")
 });
 
+static DOC_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)номер\s+документа[^0-9]{0,60}([0-9][0-9A-Za-zА-Яа-яЁё./-]{0,29})")
+        .expect("valid labeled document number regex")
+});
+
+static BILL_NUMBER_OT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:счет|счёт)\s*№?\s*([0-9][0-9A-Za-zА-Яа-яЁё./-]{0,30}?)\s+от\s+([^\n]{3,60})",
+    )
+    .expect("valid bill number/date regex")
+});
+
 static BARE_NUMBER_OT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*([0-9][0-9A-Za-zА-Яа-яЁё./-]{0,30}?)\s+от\s+([^\n]{3,60})")
         .expect("valid bare number/date regex")
@@ -1199,6 +1305,54 @@ mod tests {
         assert_eq!(fields[&FieldKind::InvoiceNumber].value, "297");
         assert_eq!(fields[&FieldKind::InvoiceDate].value, "04.09.2026");
         assert_eq!(fields[&FieldKind::SellerInn].value, "381700569428");
+    }
+
+    #[test]
+    fn consignment_note_number_and_date_from_labeled_table_above_title() {
+        let blocks = vec![
+            positioned_block(
+                [100, 180, 900, 220],
+                "Номер документа Дата составления 297 04.09.2026",
+            ),
+            positioned_block([100, 240, 900, 280], "ТОВАРНАЯ НАКЛАДНАЯ"),
+        ];
+        let fields = extract_fields(&blocks);
+        assert_eq!(fields[&FieldKind::InvoiceNumber].value, "297");
+        assert_eq!(fields[&FieldKind::InvoiceDate].value, "04.09.2026");
+    }
+
+    #[test]
+    fn consignment_note_basis_is_not_the_document_number_box() {
+        let blocks = vec![
+            positioned_block([100, 160, 900, 190], "Основание Счет 285 от 31.08.2026"),
+            positioned_block(
+                [100, 180, 900, 220],
+                "Номер документа Дата составления 297 04.09.2026",
+            ),
+            positioned_block([100, 240, 900, 280], "ТОВАРНАЯ НАКЛАДНАЯ"),
+        ];
+        let fields = extract_fields(&blocks);
+        assert_eq!(fields[&FieldKind::InvoiceNumber].value, "297");
+        assert_eq!(fields[&FieldKind::InvoiceDate].value, "04.09.2026");
+        assert_eq!(fields[&FieldKind::BasisNumber].value, "285");
+        assert_eq!(fields[&FieldKind::BasisDate].value, "31.08.2026");
+    }
+
+    #[test]
+    fn consignee_inn_fills_a_missing_buyer() {
+        let blocks = vec![
+            positioned_block(
+                [50, 100, 900, 130],
+                "ИП Бабиков Алексей Михайлович, ИНН 381700569428",
+            ),
+            positioned_block(
+                [50, 300, 900, 340],
+                "ООО \"Лесресурс\", ИНН 3808156861, Грузополучатель ЛПК",
+            ),
+        ];
+        let fields = extract_fields(&blocks);
+        assert_eq!(fields[&FieldKind::SellerInn].value, "381700569428");
+        assert_eq!(fields[&FieldKind::BuyerInn].value, "3808156861");
     }
 
     #[test]

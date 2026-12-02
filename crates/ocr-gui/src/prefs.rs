@@ -108,6 +108,9 @@ pub struct GuiPrefs {
     /// Completeness checks (`true` when missing).
     #[serde(default)]
     pub completeness: Option<bool>,
+    /// Retry problem pages at a higher resolution (`true` when missing).
+    #[serde(default)]
+    pub coverage_pass: Option<bool>,
     /// Coverage overlay PNGs (`true` when missing).
     #[serde(default)]
     pub coverage_image: Option<bool>,
@@ -149,6 +152,7 @@ impl Default for GuiPrefs {
             detail_max_requests: None,
             detail_on_cpu: None,
             completeness: None,
+            coverage_pass: None,
             coverage_image: None,
         }
     }
@@ -300,6 +304,11 @@ impl GuiPrefs {
             quality_report: self.quality_report_mode(),
             detail_on_cpu: self.detail_on_cpu(),
             completeness: self.completeness.unwrap_or(true),
+            coverage_pass: if self.coverage_pass.unwrap_or(true) {
+                ocr_core::CoveragePass::Auto
+            } else {
+                ocr_core::CoveragePass::Off
+            },
             coverage_image: self.coverage_image.unwrap_or(true),
             fail_on_quality: ocr_core::FailOnQuality::Off,
         }
@@ -406,6 +415,7 @@ mod tests {
             detail_max_requests: Some(4),
             detail_on_cpu: Some("allow".to_string()),
             completeness: Some(false),
+            coverage_pass: Some(false),
             coverage_image: Some(false),
         };
         save_to(&path, &prefs).unwrap();

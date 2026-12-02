@@ -2,6 +2,7 @@
 //! and model download.
 
 pub mod completeness;
+pub mod coverage;
 pub mod detail;
 pub mod doctor;
 pub mod download;
@@ -11,6 +12,7 @@ pub mod runtime;
 pub mod setup;
 
 pub use completeness::{analyze_completeness, CompletenessOutcome};
+pub use coverage::{apply_replacements, run_coverage_pass, CoverageOutcome, PageReplacement};
 pub use detail::{run_detail_pass, DetailOutcome};
 pub use doctor::{doctor, print_doctor, Check, DoctorReport};
 pub use download::{

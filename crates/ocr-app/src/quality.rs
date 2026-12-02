@@ -79,6 +79,8 @@ pub struct DocumentQuality {
     pub base_fields: BTreeMap<FieldKind, ocr_core::FieldHit>,
     /// Coverage PNGs written by the completeness stage (absolute paths).
     pub coverage_files: Vec<String>,
+    /// First-pass page content replaced by the coverage pass.
+    pub page_replacements: Vec<crate::coverage::PageReplacement>,
 }
 
 impl DocumentQuality {
@@ -211,6 +213,7 @@ pub fn analyze_first_pass(
         tables: page_tables,
         base_fields: merged_fields,
         coverage_files: Vec::new(),
+        page_replacements: Vec::new(),
     }
 }
 
@@ -236,7 +239,98 @@ pub fn analyze_document(
     cancel: &AtomicBool,
     log: &mut dyn FnMut(LogLevel, String),
 ) -> anyhow::Result<DocumentQuality> {
-    let mut quality = analyze_first_pass(&file.display().to_string(), pages, settings, base_dpi);
+    let mut current_pages: Vec<PageQualityInput> = pages.to_vec();
+    let mut current_jpegs: Vec<Vec<u8>> = page_jpegs.iter().map(|jpeg| jpeg.to_vec()).collect();
+    let mut quality = analyze_first_pass(
+        &file.display().to_string(),
+        &current_pages,
+        settings,
+        base_dpi,
+    );
+
+    // A lightweight completeness probe runs before the detail pass so the
+    // coverage retry can fix the page that detail would otherwise inspect.
+    // The final report is rebuilt after the retry (and after detail).
+    let mut probe_report: Option<ocr_core::CompletenessReport> = None;
+    if settings.completeness {
+        let probe_settings = QualitySettings {
+            coverage_image: false,
+            ..settings.clone()
+        };
+        let refs: Vec<&[u8]> = current_jpegs.iter().map(Vec::as_slice).collect();
+        match crate::completeness::analyze_completeness(
+            &current_pages,
+            &refs,
+            &quality.report,
+            &probe_settings,
+            output_dir,
+            stem,
+        ) {
+            Ok(outcome) => probe_report = Some(outcome.report),
+            Err(error) => {
+                log(
+                    LogLevel::Warning,
+                    format!("completeness probe failed: {error:#}"),
+                );
+            }
+        }
+    }
+
+    let probe_pages: &[ocr_core::CompletenessPage] = probe_report
+        .as_ref()
+        .map(|report| report.pages.as_slice())
+        .unwrap_or(&[]);
+    let coverage = crate::coverage::run_coverage_pass(
+        file,
+        is_pdf,
+        password,
+        renderer,
+        server,
+        &current_pages,
+        probe_pages,
+        &quality.report,
+        settings,
+        base_dpi,
+        max_pixels,
+        max_tokens,
+        cancel,
+        log,
+    );
+    if !coverage.replacements.is_empty() {
+        crate::coverage::apply_replacements(
+            &mut current_pages,
+            &mut current_jpegs,
+            &coverage.replacements,
+        );
+        quality = analyze_first_pass(
+            &file.display().to_string(),
+            &current_pages,
+            settings,
+            base_dpi,
+        );
+        quality.page_replacements = coverage.replacements.clone();
+    }
+    if coverage.report.requests > 0 {
+        let replaced = coverage
+            .report
+            .pages
+            .iter()
+            .filter(|page| page.applied)
+            .count();
+        log(
+            LogLevel::Info,
+            format!(
+                "coverage pass: {} request(s), {} page(s) replaced in {:.1}s",
+                coverage.report.requests,
+                replaced,
+                coverage.report.elapsed_ms as f64 / 1000.0
+            ),
+        );
+    }
+    for warning in coverage.report.warnings.iter().take(10) {
+        log(LogLevel::Warning, warning.clone());
+    }
+    quality.report.coverage_pass = Some(coverage.report);
 
     let mut run_detail = true;
     if !settings.detail_pass.enabled() {
@@ -248,7 +342,7 @@ pub fn analyze_document(
         log(LogLevel::Warning, reason.to_string());
         run_detail = false;
     } else if settings.detail_pass == DetailPass::Auto {
-        let decision = auto_detail_decision(&quality.report, pages);
+        let decision = auto_detail_decision(&quality.report, &current_pages);
         if !decision.needed {
             let reason = "auto: first-pass checks passed; use always to force";
             mark_detail_skipped(&mut quality.report, reason);
@@ -269,7 +363,7 @@ pub fn analyze_document(
             password,
             renderer,
             server,
-            pages,
+            &current_pages,
             &quality.base_fields,
             &quality.tables,
             settings,
@@ -308,9 +402,10 @@ pub fn analyze_document(
     }
 
     if settings.completeness {
+        let refs: Vec<&[u8]> = current_jpegs.iter().map(Vec::as_slice).collect();
         match crate::completeness::analyze_completeness(
-            pages,
-            page_jpegs,
+            &current_pages,
+            &refs,
             &quality.report,
             settings,
             output_dir,
