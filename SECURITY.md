@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-Security fixes are provided for the **0.1.x** release line. Older builds and
-locally modified copies are not supported.
+Security fixes are provided for the latest published release line (currently
+**0.4.x**). Older builds and locally modified copies are not supported.
 
 ## Reporting a vulnerability
 
@@ -15,7 +15,7 @@ Advisories:
 Do **not** open a public issue, discussion or pull request for an unfixed
 vulnerability. Please include:
 
-- affected version (for example `0.1.0`) and platform;
+- affected version (for example `0.4.0`) and platform;
 - a minimal reproduction or a clear description of the attack path;
 - the expected and observed behaviour, and the impact you see;
 - relevant logs with paths, names and document contents redacted.
@@ -38,4 +38,4 @@ OCR accuracy are not security issues.
 
 This is a volunteer project with no SLA, bounty or guaranteed response time.
 Reports are reviewed on a best-effort basis; valid issues are fixed in the
-0.1.x line and credited in the release notes unless you ask to stay anonymous.
+current release line and credited in the release notes unless you ask to stay anonymous.
