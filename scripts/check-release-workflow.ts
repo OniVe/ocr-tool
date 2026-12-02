@@ -20,6 +20,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -121,24 +122,50 @@ if (!artifactStep || typeof artifactStep.run !== "string") {
 const artifactScript: string = artifactStep.run;
 for (const fragment of [
   "set -euo pipefail",
-  "shopt -s nullglob",
+  "shopt -s nullglob dotglob",
+  "files=(dist/*)",
   '"ocr-tool-${version}-windows-x64.zip"',
   '"ocr-tool-${version}-linux-x64.tar.gz"',
   '"ocr-tool-${version}-macos-arm64.tar.gz"',
   'actual="$(printf',
   'expected="$(printf',
   'if [ "$actual" != "$expected" ]',
+  'if [ ! -f "$path" ] || [ -L "$path" ] || [ ! -s "$path" ]',
 ]) {
   if (!artifactScript.includes(fragment)) {
     fail(`Verify release artifacts step is missing: ${fragment}`);
   }
 }
+if (artifactScript.includes("dist/*.zip")) {
+  fail("Verify release artifacts must list every top-level dist entry, not only archives");
+}
 
-function verifyArtifactsStatus(files: string[], version = "0.4.0"): number {
+type ArtifactEntry = { name: string; kind: "file" | "empty" | "dir" | "symlink" };
+
+function verifyArtifactsStatus(
+  entries: ArtifactEntry[],
+  version = "0.4.0",
+): number | "symlink-unsupported" {
   const work = mkdtempSync(join(tmpdir(), "ocr-artifacts-"));
   mkdirSync(join(work, "dist"));
-  for (const file of files) {
-    writeFileSync(join(work, "dist", file), "x");
+  for (const entry of entries) {
+    const path = join(work, "dist", entry.name);
+    if (entry.kind === "file") {
+      writeFileSync(path, "x");
+    } else if (entry.kind === "empty") {
+      writeFileSync(path, "");
+    } else if (entry.kind === "dir") {
+      mkdirSync(path);
+    } else {
+      const target = join(work, "symlink-target");
+      writeFileSync(target, "x");
+      try {
+        symlinkSync(target, path);
+      } catch (error) {
+        if (process.platform === "win32") return "symlink-unsupported";
+        throw error;
+      }
+    }
   }
   writeFileSync(join(work, "step.sh"), artifactScript);
   const result = spawnSync("bash", ["step.sh"], {
@@ -152,21 +179,37 @@ function verifyArtifactsStatus(files: string[], version = "0.4.0"): number {
   return result.status ?? 1;
 }
 
-const releaseFiles = (version = "0.4.0") => [
-  `ocr-tool-${version}-windows-x64.zip`,
-  `ocr-tool-${version}-linux-x64.tar.gz`,
-  `ocr-tool-${version}-macos-arm64.tar.gz`,
+const artifactFile = (name: string): ArtifactEntry => ({ name, kind: "file" });
+const releaseEntries = (version = "0.4.0"): ArtifactEntry[] => [
+  { name: `ocr-tool-${version}-windows-x64.zip`, kind: "file" },
+  { name: `ocr-tool-${version}-linux-x64.tar.gz`, kind: "file" },
+  { name: `ocr-tool-${version}-macos-arm64.tar.gz`, kind: "file" },
 ];
-const artifactCases: Array<[string, string[], number]> = [
-  ["correct", releaseFiles(), 0],
-  ["missing macOS", releaseFiles().slice(0, 2), 1],
-  ["extra foreign archive", [...releaseFiles(), "ocr-tool-0.3.0-windows-x64.zip"], 1],
-  ["wrong version", [`ocr-tool-0.4.1-windows-x64.zip`, ...releaseFiles().slice(1)], 1],
+const withFirstKind = (
+  entries: ArtifactEntry[],
+  kind: ArtifactEntry["kind"],
+): ArtifactEntry[] =>
+  entries.map((entry, index) => (index === 0 ? { ...entry, kind } : entry));
+const artifactCases: Array<[string, ArtifactEntry[], number]> = [
+  ["correct", releaseEntries(), 0],
+  ["missing macOS", releaseEntries().slice(0, 2), 1],
+  ["extra foreign archive", [...releaseEntries(), artifactFile("ocr-tool-0.3.0-windows-x64.zip")], 1],
+  ["wrong version", [artifactFile("ocr-tool-0.4.1-windows-x64.zip"), ...releaseEntries().slice(1)], 1],
   ["empty dist", [], 1],
+  ["extra non-archive (evil.txt)", [...releaseEntries(), artifactFile("evil.txt")], 1],
+  ["empty expected archive", withFirstKind(releaseEntries(), "empty"), 1],
+  ["directory with expected name", withFirstKind(releaseEntries(), "dir"), 1],
+  ["symlink with expected name", withFirstKind(releaseEntries(), "symlink"), 1],
+  ["extra uppercase .ZIP", [...releaseEntries(), artifactFile("EXTRA.ZIP")], 1],
+  ["nested subdir", [...releaseEntries(), { name: "nested", kind: "dir" }], 1],
 ];
 const artifactStatuses: string[] = [];
-for (const [label, files, expected] of artifactCases) {
-  const status = verifyArtifactsStatus(files);
+for (const [label, entries, expected] of artifactCases) {
+  const status = verifyArtifactsStatus(entries);
+  if (status === "symlink-unsupported") {
+    artifactStatuses.push(`${label}=skipped`);
+    continue;
+  }
   if (status !== expected) {
     fail(`Verify release artifacts case ${label} returned ${status}, expected ${expected}`);
   }
