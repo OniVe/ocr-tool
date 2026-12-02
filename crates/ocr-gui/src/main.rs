@@ -28,7 +28,7 @@ use ocr_app::runtime::{download_runtime, RuntimeComponent, RuntimeInstall, Runti
 use ocr_app::setup::{
     model_status, pdfium_for_runtime, runtime_status, ModelStatus, PdfiumSource, RuntimeStatus,
 };
-use ocr_app::{download_models_cancellable, run_job, JobOptions, JobReport};
+use ocr_app::{download_models_cancellable, run_job, JobInput, JobOptions, JobReport};
 use ocr_core::{
     default_runtime_dir, parse_detail_scales, resolve_model_dir, BlockExtraction, DetailApply,
     DetailOnCpu, DetailPass, Device, LogLevel, OutputFormat, ProgressEvent, QualityReportMode,
@@ -277,7 +277,7 @@ enum StatusPhase {
 }
 
 struct OcrApp {
-    inputs: Vec<PathBuf>,
+    inputs: Vec<JobInput>,
     output_dir: String,
     format: OutputFormat,
     extract_blocks: BlockExtraction,
@@ -287,6 +287,8 @@ struct OcrApp {
     rotation: Rotation,
     pages: String,
     password: String,
+    /// Default recursion for newly added folders (the Advanced checkbox).
+    /// Existing items keep their own `JobInput.recursive` flag.
     recursive: bool,
     model_dir: String,
     llama_dir: String,
@@ -526,7 +528,14 @@ impl OcrApp {
         let timeout_secs = prefs.timeout_secs_or(600);
 
         let mut app = Self {
-            inputs: demo.inputs,
+            inputs: demo
+                .inputs
+                .into_iter()
+                .map(|path| {
+                    let recursive = prefs.recursive && path.is_dir();
+                    JobInput::new(path, recursive)
+                })
+                .collect(),
             output_dir: output.display().to_string(),
             format,
             extract_blocks,
@@ -705,7 +714,7 @@ impl OcrApp {
                 self.current_file = self
                     .inputs
                     .first()
-                    .and_then(|path| path.file_name())
+                    .and_then(|input| input.path.file_name())
                     .map(|name| name.to_string_lossy().into_owned());
                 self.page = 2;
                 self.page_total = 5;
@@ -744,8 +753,9 @@ impl OcrApp {
 
     fn add_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         for path in paths {
-            if !self.inputs.iter().any(|p| p == &path) {
-                self.inputs.push(path);
+            if !self.inputs.iter().any(|input| input.path == path) {
+                let recursive = self.recursive && path.is_dir();
+                self.inputs.push(JobInput::new(path, recursive));
             }
         }
         self.last_error = None;
@@ -1153,7 +1163,6 @@ impl OcrApp {
             } else {
                 Some(self.password.trim().to_string())
             },
-            recursive: self.recursive,
             model_dir: non_empty_path(&self.model_dir),
             llama_dir: non_empty_path(&self.llama_dir),
             pdfium: non_empty_path(&self.pdfium),
@@ -1941,12 +1950,7 @@ impl eframe::App for OcrApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            let has_folder = dropped.iter().any(|path| path.is_dir());
             self.add_paths(dropped);
-            if has_folder {
-                self.recursive = true;
-                self.save_prefs();
-            }
             self.status = fill(
                 trf(
                     self.lang,
@@ -2814,7 +2818,7 @@ mod tests {
     #[test]
     fn status_phase_follows_busy_error_notice_and_idle_states() {
         let mut app = OcrApp::new();
-        app.inputs.push(PathBuf::from("scan.pdf"));
+        app.inputs.push(JobInput::new("scan.pdf", false));
         assert_eq!(app.status_phase(), StatusPhase::Idle(1));
 
         app.running = true;
@@ -2831,6 +2835,39 @@ mod tests {
         app.download_notice = false;
         app.inputs.clear();
         assert_eq!(app.status_phase(), StatusPhase::Empty);
+    }
+
+    #[test]
+    fn per_folder_recursion_uses_the_global_default_only_for_new_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("scans");
+        std::fs::create_dir(&folder).unwrap();
+        let file = tmp.path().join("scan.pdf");
+        std::fs::write(&file, b"x").unwrap();
+
+        let mut app = OcrApp::new();
+        app.recursive = true;
+        app.add_paths([folder.clone()]);
+        assert_eq!(app.inputs.len(), 1);
+        assert!(
+            app.inputs[0].recursive,
+            "a new folder takes the current global default"
+        );
+
+        app.inputs[0].recursive = false;
+        app.add_paths([folder.clone()]);
+        assert_eq!(app.inputs.len(), 1, "a duplicate folder keeps one item");
+        assert!(
+            !app.inputs[0].recursive,
+            "a duplicate must keep its per-item flag"
+        );
+
+        app.add_paths([file]);
+        assert_eq!(app.inputs.len(), 2);
+        assert!(
+            !app.inputs[1].recursive,
+            "files never recurse, even when the global default is on"
+        );
     }
 
     #[test]
@@ -2953,7 +2990,7 @@ mod tests {
         assert_eq!(app.pasted.len(), 1);
         let path = &app.pasted[0];
         assert!(path.exists(), "the pasted PNG must exist");
-        assert!(app.inputs.contains(path));
+        assert!(app.inputs.iter().any(|input| &input.path == path));
         assert!(app.status.contains("Изображение из буфера добавлено"));
     }
 
@@ -2967,7 +3004,7 @@ mod tests {
 
         let mut app = OcrApp::new();
         app.pasted.push(pasted.clone());
-        app.inputs.push(pasted.clone());
+        app.inputs.push(JobInput::new(pasted.clone(), false));
         drop(app);
 
         assert!(
@@ -3353,7 +3390,8 @@ mod tests {
         assert_ne!(app.preload_key().as_deref(), Some(after_pdfium.as_str()));
 
         app.lang = Lang::Ru;
-        app.inputs.push(tmp.path().join("scan.pdf"));
+        app.inputs
+            .push(JobInput::new(tmp.path().join("scan.pdf"), false));
         app.preloading = true;
         app.preload_error = None;
         assert_eq!(app.start_blocker(), Some("Модель загружается в память…"));
@@ -3398,7 +3436,8 @@ mod tests {
         assert!(!app.can_start(), "no files yet");
         assert_eq!(app.start_blocker(), Some("Сначала добавьте файлы."));
 
-        app.inputs.push(tmp.path().join("scan.pdf"));
+        app.inputs
+            .push(JobInput::new(tmp.path().join("scan.pdf"), false));
         assert!(app.can_start());
         assert_eq!(app.start_blocker(), None);
 

@@ -16,6 +16,7 @@ use egui::{
 
 use ocr_app::runtime::runtime_download_mb;
 use ocr_app::setup::ModelStatus;
+use ocr_app::JobInput;
 use ocr_core::{
     BlockExtraction, DetailOnCpu, DetailPass, Device, OutputFormat, QualityReportMode, Rotation,
 };
@@ -107,7 +108,6 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
         "Развернуть" => ("Maximize", "最大化"),
         "Свернуть" => ("Minimize", "最小化"),
         "Как это работает" => ("How it works", "使用说明"),
-        "v{} / ЛОКАЛЬНО" => ("v{} / LOCAL", "v{} / 本地"),
         "ЛОКАЛЬНО" => ("LOCAL", "本地"),
         "CTRL+O ДОБАВИТЬ · CTRL+ENTER ЗАПУСК · ESC ОТМЕНА" => (
             "CTRL+O ADD · CTRL+ENTER START · ESC CANCEL",
@@ -353,9 +353,14 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
         "или нажмите, чтобы выбрать файлы" => {
             ("or click to choose files", "或点击选择文件")
         }
-        "папка · все поддерживаемые файлы" => {
-            ("folder · all supported files", "文件夹 · 所有支持的格式")
-        }
+        "папка · все файлы, включая подпапки" => (
+            "folder · all files, including subfolders",
+            "文件夹 · 所有文件，包括子文件夹",
+        ),
+        "папка · только файлы в этой папке" => (
+            "folder · only files in this folder",
+            "文件夹 · 仅此文件夹中的文件",
+        ),
         "файл недоступен" => ("file unavailable", "文件不可用"),
         "Выберите папку для результата." => {
             ("Choose an output folder.", "请选择输出文件夹。")
@@ -493,7 +498,15 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
         "МАКС. ТОКЕНОВ" => ("MAX TOKENS", "最大令牌数"),
         "ТАЙМАУТ, С" => ("TIMEOUT, S", "超时，秒"),
         "Подпапки" => ("Subfolders", "子文件夹"),
+        "Включать файлы из вложенных папок этой папки." => (
+            "Include files from subfolders of this folder.",
+            "包括此文件夹子文件夹中的文件。",
+        ),
         "Обходить вложенные папки" => ("Include nested folders", "包含嵌套文件夹"),
+        "Значение по умолчанию для новых папок. У каждой папки в списке свой переключатель «Подпапки»." => (
+            "Default for newly added folders. Each folder in the list has its own “Subfolders” toggle.",
+            "新添加文件夹的默认值。列表中的每个文件夹都有自己的“子文件夹”开关。",
+        ),
         "Пути" => ("Paths", "路径"),
         "Модель: {}" => ("Model: {}", "模型：{}"),
         "PDFium: {}" => ("PDFium: {}", "PDFium：{}"),
@@ -1352,10 +1365,7 @@ fn header(app: &mut OcrApp, ctx: &egui::Context) {
                             control_rects.push(language.rect);
                             ui.add_space(8.0);
                             ui.label(mono_text(
-                                fill(
-                                    trf(app.lang, "v{} / ЛОКАЛЬНО"),
-                                    &[&env!("CARGO_PKG_VERSION")],
-                                ),
+                                format!("v{}", env!("CARGO_PKG_VERSION")),
                                 9.0,
                                 MUTED,
                             ));
@@ -2320,31 +2330,50 @@ fn documents_window(app: &mut OcrApp, ui: &mut egui::Ui) {
             ));
         } else {
             ui.add_space(6.0);
-            let mut remove = None;
+            let mut action = None;
             egui::ScrollArea::vertical()
                 .id_salt("input-files")
                 .max_height(200.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    for (index, path) in app.inputs.iter().enumerate() {
-                        if file_row(app, ui, path, index) {
-                            remove = Some(index);
+                    for (index, input) in app.inputs.iter().enumerate() {
+                        let row_action = file_row(app, ui, input);
+                        if row_action != RowAction::None {
+                            action = Some((index, row_action));
                         }
                     }
                 });
-            if let Some(index) = remove {
-                app.inputs.remove(index);
-                if app.inputs.is_empty() {
-                    app.status =
-                        tr(app.lang, "Список очищен. Добавьте файлы, чтобы начать.").to_string();
+            if let Some((index, row_action)) = action {
+                match row_action {
+                    RowAction::Remove => {
+                        app.inputs.remove(index);
+                        if app.inputs.is_empty() {
+                            app.status =
+                                tr(app.lang, "Список очищен. Добавьте файлы, чтобы начать.")
+                                    .to_string();
+                        }
+                    }
+                    RowAction::ToggleRecursive => {
+                        if let Some(input) = app.inputs.get_mut(index) {
+                            input.recursive = !input.recursive;
+                        }
+                    }
+                    RowAction::None => {}
                 }
             }
         }
     });
 }
 
-fn file_row(app: &OcrApp, ui: &mut egui::Ui, path: &Path, index: usize) -> bool {
-    let mut remove = false;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowAction {
+    None,
+    Remove,
+    ToggleRecursive,
+}
+
+fn file_row(app: &OcrApp, ui: &mut egui::Ui, input: &JobInput) -> RowAction {
+    let mut action = RowAction::None;
     Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(BORDER, INK))
@@ -2353,6 +2382,7 @@ fn file_row(app: &OcrApp, ui: &mut egui::Ui, path: &Path, index: usize) -> bool 
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
+                let path = &input.path;
                 let label = if path.is_dir() {
                     tr(app.lang, "ПАПКА")
                 } else if is_pdf(path) {
@@ -2368,21 +2398,36 @@ fn file_row(app: &OcrApp, ui: &mut egui::Ui, path: &Path, index: usize) -> bool 
                             .sense(Sense::hover()),
                     );
                     name.on_hover_text(path.display().to_string());
-                    ui.label(mono_text(input_detail(path, app.lang), 9.0, MUTED));
+                    ui.label(mono_text(input_detail(input, app.lang), 9.0, MUTED));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if small_pixel_button(ui, "×", !app.running)
                         .on_hover_text(tr(app.lang, "Убрать из списка"))
                         .clicked()
                     {
-                        remove = true;
+                        action = RowAction::Remove;
+                    }
+                    if path.is_dir() {
+                        let mut recursive = input.recursive;
+                        let toggled = ui
+                            .add_enabled_ui(!app.running, |ui| {
+                                check_row(
+                                    ui,
+                                    &mut recursive,
+                                    tr(app.lang, "Подпапки"),
+                                    tr(app.lang, "Включать файлы из вложенных папок этой папки."),
+                                )
+                            })
+                            .inner;
+                        if toggled {
+                            action = RowAction::ToggleRecursive;
+                        }
                     }
                 });
             });
         });
     ui.add_space(4.0);
-    let _ = index;
-    remove
+    action
 }
 
 fn drop_zone(app: &mut OcrApp, ui: &mut egui::Ui) {
@@ -3638,7 +3683,10 @@ fn advanced_grid(app: &mut OcrApp, ui: &mut egui::Ui) {
                 ui,
                 &mut recursive,
                 tr(app.lang, "Обходить вложенные папки"),
-                "",
+                tr(
+                    app.lang,
+                    "Значение по умолчанию для новых папок. У каждой папки в списке свой переключатель «Подпапки».",
+                ),
             ) {
                 app.recursive = recursive;
                 app.save_prefs();
@@ -4108,11 +4156,15 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn input_detail(path: &Path, lang: Lang) -> String {
-    if path.is_dir() {
-        return tr(lang, "папка · все поддерживаемые файлы").to_string();
+fn input_detail(input: &JobInput, lang: Lang) -> String {
+    if input.path.is_dir() {
+        return if input.recursive {
+            tr(lang, "папка · все файлы, включая подпапки").to_string()
+        } else {
+            tr(lang, "папка · только файлы в этой папке").to_string()
+        };
     }
-    match std::fs::metadata(path) {
+    match std::fs::metadata(&input.path) {
         Ok(metadata) => format_bytes(lang, metadata.len()),
         Err(_) => tr(lang, "файл недоступен").to_string(),
     }
@@ -4282,8 +4334,6 @@ impl OcrApp {
     pub(crate) fn pick_folder(&mut self) {
         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
             self.add_paths([folder]);
-            self.recursive = true;
-            self.save_prefs();
             self.status = fill(
                 trf(self.lang, "Добавлена папка. Файлов в списке: {}."),
                 &[&self.inputs.len()],

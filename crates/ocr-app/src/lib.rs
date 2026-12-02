@@ -18,7 +18,7 @@ pub use doctor::{doctor, print_doctor, Check, DoctorReport};
 pub use download::{
     download_models, download_models_cancellable, human_bytes, DownloadProgress, MODEL_FILES,
 };
-pub use job::{preflight, run_job, JobOptions, JobReport, PreparedJob};
+pub use job::{preflight, run_job, JobInput, JobOptions, JobReport, PreparedJob};
 /// Speed-profile constants shared by the CLI and GUI.
 pub use ocr_engine::{
     DEFAULT_IMAGE_MAX_TOKENS, DEFAULT_PARALLEL_PAGES, FAST_IMAGE_MAX_TOKENS, MAX_PARALLEL_PAGES,

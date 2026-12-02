@@ -6,7 +6,7 @@ use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use ocr_app::download::{human_bytes, verify_models, DownloadProgress, MODEL_FILES};
 use ocr_app::runtime::{download_runtime, runtime_assets, verify_runtime, RuntimeProgress};
-use ocr_app::{doctor, download_models, preflight, print_doctor, run_job, JobOptions};
+use ocr_app::{doctor, download_models, preflight, print_doctor, run_job, JobInput, JobOptions};
 use ocr_app::{DEFAULT_IMAGE_MAX_TOKENS, FAST_IMAGE_MAX_TOKENS};
 use ocr_core::{
     default_runtime_dir, resolve_model_dir, BlockExtraction, CoveragePass, DetailApply,
@@ -441,14 +441,17 @@ fn execute(cli: Cli) -> Result<i32> {
 
 fn run_ocr(args: OcrArgs) -> Result<i32> {
     let options = JobOptions {
-        inputs: args.inputs,
+        inputs: args
+            .inputs
+            .into_iter()
+            .map(|path| JobInput::new(path, args.recursive))
+            .collect(),
         output_dir: args.output,
         format: args.format,
         device: args.device,
         dpi: args.dpi,
         pages: args.pages,
         password: args.password,
-        recursive: args.recursive,
         model_dir: args.model_dir,
         llama_dir: args.llama_dir,
         pdfium: args.pdfium,

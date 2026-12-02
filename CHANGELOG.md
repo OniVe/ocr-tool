@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Per-folder recursion in the GUI input list: every folder has its own
+  «Подпапки» toggle, and the Advanced «Обходить вложенные папки» checkbox now
+  sets the default for newly added folders. The CLI `--recursive` behavior is
+  unchanged.
+
+### Fixed
+
+- Adding a folder (folder picker or drag and drop) no longer force-enables
+  «Обходить вложенные папки»; the saved checkbox value is left untouched. The
+  GUI still walks subfolders when the user enables the option.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added

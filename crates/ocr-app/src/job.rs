@@ -26,16 +26,32 @@ use crate::device_name;
 use crate::download::check_model_sizes;
 use crate::quality::{report_file_name, summary_line, PageQualityInput};
 
+/// One job input: a supported file or a directory to scan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobInput {
+    pub path: PathBuf,
+    /// Walk subdirectories of a directory input. Ignored for files.
+    pub recursive: bool,
+}
+
+impl JobInput {
+    pub fn new(path: impl Into<PathBuf>, recursive: bool) -> Self {
+        Self {
+            path: path.into(),
+            recursive,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct JobOptions {
-    pub inputs: Vec<PathBuf>,
+    pub inputs: Vec<JobInput>,
     pub output_dir: PathBuf,
     pub format: OutputFormat,
     pub device: ocr_core::Device,
     pub dpi: u32,
     pub pages: Option<String>,
     pub password: Option<String>,
-    pub recursive: bool,
     pub model_dir: Option<PathBuf>,
     pub llama_dir: Option<PathBuf>,
     /// PDFium library file or a directory containing it. Overrides the ambient
@@ -83,7 +99,6 @@ impl Default for JobOptions {
             dpi: DEFAULT_DPI,
             pages: None,
             password: None,
-            recursive: false,
             model_dir: None,
             llama_dir: None,
             pdfium: None,
@@ -177,31 +192,7 @@ pub fn preflight(options: &JobOptions) -> Result<PreparedJob> {
         .validate()
         .map_err(|error| anyhow!("invalid quality settings: {error}"))?;
 
-    let mut files = Vec::new();
-    let mut unsupported = Vec::new();
-    for input in &options.inputs {
-        if input.is_file() {
-            if is_supported(input) {
-                files.push(input.clone());
-            } else {
-                unsupported.push(input.display().to_string());
-            }
-        } else if input.is_dir() {
-            let walker = if options.recursive {
-                WalkDir::new(input)
-            } else {
-                WalkDir::new(input).max_depth(1)
-            };
-            for entry in walker.follow_links(false) {
-                let entry = entry.with_context(|| format!("cannot walk {}", input.display()))?;
-                if entry.file_type().is_file() && is_supported(entry.path()) {
-                    files.push(entry.path().to_path_buf());
-                }
-            }
-        } else {
-            bail!("input does not exist: {}", input.display());
-        }
-    }
+    let (mut files, unsupported) = collect_input_files(&options.inputs)?;
 
     if !unsupported.is_empty() {
         bail!(
@@ -288,6 +279,38 @@ pub fn preflight(options: &JobOptions) -> Result<PreparedJob> {
         pdfium,
         warnings,
     })
+}
+
+/// Expand inputs into supported files, collecting unsupported file paths.
+/// Directory recursion is decided per input.
+fn collect_input_files(inputs: &[JobInput]) -> Result<(Vec<PathBuf>, Vec<String>)> {
+    let mut files = Vec::new();
+    let mut unsupported = Vec::new();
+    for input in inputs {
+        let path = &input.path;
+        if path.is_file() {
+            if is_supported(path) {
+                files.push(path.clone());
+            } else {
+                unsupported.push(path.display().to_string());
+            }
+        } else if path.is_dir() {
+            let walker = if input.recursive {
+                WalkDir::new(path)
+            } else {
+                WalkDir::new(path).max_depth(1)
+            };
+            for entry in walker.follow_links(false) {
+                let entry = entry.with_context(|| format!("cannot walk {}", path.display()))?;
+                if entry.file_type().is_file() && is_supported(entry.path()) {
+                    files.push(entry.path().to_path_buf());
+                }
+            }
+        } else {
+            bail!("input does not exist: {}", path.display());
+        }
+    }
+    Ok((files, unsupported))
 }
 
 /// Resolve PDFium from `JobOptions.pdfium` (the GUI runtime folder or CLI
@@ -2098,7 +2121,7 @@ mod tests {
     #[test]
     fn preflight_reports_missing_input() {
         let options = JobOptions {
-            inputs: vec![PathBuf::from("definitely-missing-input.pdf")],
+            inputs: vec![JobInput::new("definitely-missing-input.pdf", false)],
             ..JobOptions::default()
         };
         assert!(preflight(&options).is_err());
@@ -2107,7 +2130,7 @@ mod tests {
     #[test]
     fn preflight_rejects_an_out_of_range_image_token_budget() {
         let options = JobOptions {
-            inputs: vec![PathBuf::from("a.pdf")],
+            inputs: vec![JobInput::new("a.pdf", false)],
             image_max_tokens: 0,
             ..JobOptions::default()
         };
@@ -2115,12 +2138,54 @@ mod tests {
         assert!(text.contains("--image-max-tokens"), "{text}");
 
         let options = JobOptions {
-            inputs: vec![PathBuf::from("a.pdf")],
+            inputs: vec![JobInput::new("a.pdf", false)],
             image_max_tokens: 4097,
             ..JobOptions::default()
         };
         let text = format!("{:#}", preflight(&options).unwrap_err());
         assert!(text.contains("--image-max-tokens"), "{text}");
+    }
+
+    #[test]
+    fn collect_input_files_respects_recursion_per_input() {
+        let tmp = tempfile::tempdir().unwrap();
+        let deep = tmp.path().join("deep");
+        let flat = tmp.path().join("flat");
+        let unsupported = tmp.path().join("notes.txt");
+        for path in [
+            deep.join("top.png"),
+            deep.join("sub").join("nested.png"),
+            flat.join("flat.png"),
+            flat.join("sub").join("nested.png"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+        }
+        std::fs::write(&unsupported, b"x").unwrap();
+
+        let (files, unsupported_paths) = collect_input_files(&[
+            JobInput::new(deep.clone(), true),
+            JobInput::new(flat.clone(), false),
+            JobInput::new(unsupported.clone(), false),
+        ])
+        .unwrap();
+
+        assert_eq!(files.len(), 3, "{files:?}");
+        assert!(files.contains(&deep.join("top.png")), "{files:?}");
+        assert!(
+            files.contains(&deep.join("sub").join("nested.png")),
+            "{files:?}"
+        );
+        assert!(files.contains(&flat.join("flat.png")), "{files:?}");
+        assert!(
+            !files.contains(&flat.join("sub").join("nested.png")),
+            "a non-recursive folder must stay flat: {files:?}"
+        );
+        assert_eq!(unsupported_paths.len(), 1, "{unsupported_paths:?}");
+        assert!(
+            unsupported_paths[0].ends_with("notes.txt"),
+            "{unsupported_paths:?}"
+        );
     }
 
     #[test]
@@ -2783,7 +2848,7 @@ mod tests {
     #[test]
     fn preflight_rejects_pages_zero_as_a_configuration_error() {
         let options = JobOptions {
-            inputs: vec![PathBuf::from("anything.png")],
+            inputs: vec![JobInput::new("anything.png", false)],
             pages: Some("0".to_string()),
             ..JobOptions::default()
         };

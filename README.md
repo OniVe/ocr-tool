@@ -253,11 +253,13 @@ source checkout; no CLI or environment variable is required.
 
 - **Add files.** **ADD FILES** opens a file picker, **ADD FOLDER**
   adds a folder, `Ctrl+V` or **PASTE** adds an image from the system clipboard,
-  and drag and drop works too. Directories are scanned one level deep unless
-  recursion is enabled.
+  and drag and drop works too. Each folder in the list has its own
+  **Subfolders** toggle; a new folder starts from the current default.
 - **Job settings.** Output folder (**OUTPUT FOLDER**), format (`MD`, `HTML`,
   `JSON`, `BOTH`, `ALL`), device, DPI, orientation, page range, PDF password
-  (masked field), recurse toggle and **Block extraction** (off / images only /
+  (masked field), the **Include nested folders** default for newly added
+  folders (each folder in the list keeps its own **Subfolders** toggle; the CLI
+  `--recursive` flag is unchanged) and **Block extraction** (off / images only /
   all blocks).
 - **Speed.** The **SPEED** card selects **QUALITY** (4096 image tokens) or
   **FAST** (2048; faster, table rows may shift), the **2 pages at once
