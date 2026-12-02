@@ -560,9 +560,9 @@ mod tests {
     use crate::table::html_table_grid;
     use crate::LayoutBlock;
 
-    fn block(text: &str) -> LayoutBlock {
+    fn block_at(bbox: [u32; 4], text: &str) -> LayoutBlock {
         LayoutBlock {
-            bbox: [0, 0, 10, 10],
+            bbox,
             label: "Text".to_string(),
             content: format!("<p>{text}</p>"),
             text: text.to_string(),
@@ -683,10 +683,16 @@ mod tests {
     #[test]
     fn inn_and_kpp_checks_use_the_extracted_fields() {
         let blocks = vec![
-            block("Продавец: ООО \"Ромашка\""),
-            block("ИНН/КПП продавца 7701304585/771701001"),
-            block("Покупатель: ООО \"Лютик\""),
-            block("ИНН/КПП покупателя 3808156861/381101001"),
+            block_at([50, 100, 200, 120], "Продавец: ООО \"Ромашка\""),
+            block_at(
+                [300, 100, 700, 120],
+                "ИНН/КПП продавца 7701304585/771701001",
+            ),
+            block_at([1000, 100, 1200, 120], "Покупатель: ООО \"Лютик\""),
+            block_at(
+                [1300, 100, 1700, 120],
+                "ИНН/КПП покупателя 3808156861/381101001",
+            ),
         ];
         let fields = extract_fields(&blocks);
         let (checks, warnings) = run_checks(&fields, &[]);
@@ -699,8 +705,18 @@ mod tests {
 
     #[test]
     fn invalid_inn_fails_and_warns() {
-        let blocks = vec![block("ИНН/КПП продавца 7701304586/771701001")];
-        let fields = extract_fields(&blocks);
+        // Extraction rejects a bad checksum; the check itself still reports a
+        // manually supplied invalid value (for example from a cached report).
+        let mut fields = crate::quality::fields::ExtractedFields::new();
+        fields.insert(
+            crate::quality::fields::FieldKind::SellerInn,
+            crate::quality::fields::FieldHit {
+                value: "7701304586".to_string(),
+                normalized: "7701304586".to_string(),
+                block_index: 0,
+                valid: Some(false),
+            },
+        );
         let (checks, warnings) = run_checks(&fields, &[]);
         assert_eq!(checks[0].status, CheckStatus::Fail);
         assert!(warnings[0].contains("checksum"));

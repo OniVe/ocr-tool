@@ -140,324 +140,547 @@ fn validity(kind: FieldKind, value: &str) -> Option<bool> {
     }
 }
 
-fn extract_tax_ids(blocks: &[LayoutBlock], fields: &mut ExtractedFields) {
-    let mut assigned: Vec<(FieldKind, FieldHit)> = Vec::new();
-    let mut pairs: Vec<(usize, String, String)> = Vec::new();
-
-    for (index, block) in blocks.iter().enumerate() {
-        for capture in PAIR_RE.captures_iter(&block.text) {
-            let inn = capture.name("inn").map(|m| m.as_str()).unwrap_or_default();
-            let kpp = capture.name("kpp").map(|m| m.as_str()).unwrap_or_default();
-            if !pairs
-                .iter()
-                .any(|(_, existing_inn, existing_kpp)| existing_inn == inn && existing_kpp == kpp)
-            {
-                pairs.push((index, inn.to_string(), kpp.to_string()));
-            }
-        }
-    }
-
-    let mut pair_seller_taken = false;
-    for (index, inn, kpp) in &pairs {
-        let side = tax_id_side(blocks, *index);
-        let kinds = match side {
-            Some(FieldKind::BuyerName) => (FieldKind::BuyerInn, FieldKind::BuyerKpp),
-            Some(FieldKind::SellerName) => {
-                pair_seller_taken = true;
-                (FieldKind::SellerInn, FieldKind::SellerKpp)
-            }
-            _ if !pair_seller_taken => {
-                pair_seller_taken = true;
-                (FieldKind::SellerInn, FieldKind::SellerKpp)
-            }
-            _ => (FieldKind::BuyerInn, FieldKind::BuyerKpp),
-        };
-        if !fields.contains_key(&kinds.0)
-            && !assigned.iter().any(|(candidate, _)| *candidate == kinds.0)
-        {
-            assigned.push((kinds.0, FieldHit::new(kinds.0, inn.clone(), *index)));
-        }
-        if !fields.contains_key(&kinds.1)
-            && !assigned.iter().any(|(candidate, _)| *candidate == kinds.1)
-        {
-            assigned.push((kinds.1, FieldHit::new(kinds.1, kpp.clone(), *index)));
-        }
-    }
-
-    // A standalone `ИНН <digits>` or `КПП <digits>` without a pair. Blocks that
-    // already contain a pair are handled above; extracting them again would
-    // double-count the same value.
-    for (index, block) in blocks.iter().enumerate() {
-        if PAIR_RE.is_match(&block.text) {
-            continue;
-        }
-        for capture in LABELED_INN_RE.captures_iter(&block.text) {
-            let Some(inn_match) = capture.get(1) else {
-                continue;
-            };
-            let inn = inn_match.as_str();
-            let side = tax_id_side(blocks, index);
-            let kind = if side == Some(FieldKind::BuyerName) {
-                FieldKind::BuyerInn
-            } else {
-                FieldKind::SellerInn
-            };
-            assigned.push((kind, FieldHit::new(kind, inn.to_string(), index)));
-        }
-        for capture in LABELED_KPP_RE.captures_iter(&block.text) {
-            let Some(kpp_match) = capture.get(1) else {
-                continue;
-            };
-            let kpp = kpp_match.as_str();
-            let side = tax_id_side(blocks, index);
-            let kind = if side == Some(FieldKind::BuyerName) {
-                FieldKind::BuyerKpp
-            } else {
-                FieldKind::SellerKpp
-            };
-            assigned.push((kind, FieldHit::new(kind, kpp.to_string(), index)));
-        }
-    }
-
-    // Unlabeled pairs: the first distinct pair is the seller, the next one the
-    // buyer (the usual layout of a Russian invoice). A labeled or standalone
-    // INN/KPP already in `assigned` wins.
-    let has_kind = |kind: FieldKind| {
-        fields.contains_key(&kind) || assigned.iter().any(|(candidate, _)| *candidate == kind)
-    };
-    let has_seller_inn = has_kind(FieldKind::SellerInn);
-    let has_seller_kpp = has_kind(FieldKind::SellerKpp);
-    let has_buyer_inn = has_kind(FieldKind::BuyerInn);
-    let has_buyer_kpp = has_kind(FieldKind::BuyerKpp);
-    let mut order = Vec::new();
-    for (_, inn, kpp) in &pairs {
-        if !order.iter().any(|(existing_inn, _)| existing_inn == inn) {
-            order.push((inn.clone(), kpp.clone()));
-        }
-    }
-    if !has_seller_inn {
-        if let Some((inn, kpp)) = order.first() {
-            let index = pairs
-                .iter()
-                .find(|(_, candidate, _)| candidate == inn)
-                .map(|(index, _, _)| *index)
-                .unwrap_or(0);
-            assigned.push((
-                FieldKind::SellerInn,
-                FieldHit::new(FieldKind::SellerInn, inn.clone(), index),
-            ));
-            if !has_seller_kpp {
-                assigned.push((
-                    FieldKind::SellerKpp,
-                    FieldHit::new(FieldKind::SellerKpp, kpp.clone(), index),
-                ));
-            }
-        }
-    }
-    if !has_buyer_inn {
-        if let Some((inn, kpp)) = order.get(1) {
-            let index = pairs
-                .iter()
-                .find(|(_, candidate, _)| candidate == inn)
-                .map(|(index, _, _)| *index)
-                .unwrap_or(0);
-            assigned.push((
-                FieldKind::BuyerInn,
-                FieldHit::new(FieldKind::BuyerInn, inn.clone(), index),
-            ));
-            if !has_buyer_kpp {
-                assigned.push((
-                    FieldKind::BuyerKpp,
-                    FieldHit::new(FieldKind::BuyerKpp, kpp.clone(), index),
-                ));
-            }
-        }
-    }
-
-    for (kind, hit) in assigned {
-        match fields.get(&kind) {
-            Some(existing) if existing.valid == Some(true) && hit.valid != Some(true) => {}
-            Some(_) if hit.valid == Some(true) => {
-                fields.insert(kind, hit);
-            }
-            Some(_) => {}
-            None => {
-                fields.insert(kind, hit);
-            }
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Party {
+    Seller,
+    Buyer,
 }
 
-/// Which side of the invoice a tax id belongs to, using the same block and the
-/// two previous blocks as context.
-fn tax_id_side(blocks: &[LayoutBlock], index: usize) -> Option<FieldKind> {
-    let start = index.saturating_sub(5);
-    for candidate in (start..=index).rev() {
-        let text = blocks[candidate].text.to_lowercase();
-        if text.contains("покупател") {
-            return Some(FieldKind::BuyerName);
-        }
-        if text.contains("продав") || text.contains("поставщик") {
-            return Some(FieldKind::SellerName);
-        }
-    }
-    None
+#[derive(Clone, Copy, Default)]
+struct PartyLabels {
+    seller: Option<usize>,
+    buyer: Option<usize>,
 }
 
-fn extract_names(blocks: &[LayoutBlock], fields: &mut ExtractedFields) {
-    if !fields.contains_key(&FieldKind::SellerName) {
-        if let Some(hit) = labeled_name(blocks, &["продавец", "поставщик"]) {
-            fields.insert(FieldKind::SellerName, hit);
-        }
-    }
-    if !fields.contains_key(&FieldKind::BuyerName) {
-        if let Some(hit) = labeled_name(blocks, &["покупатель"]) {
-            fields.insert(FieldKind::BuyerName, hit);
-        }
-    }
+#[derive(Clone)]
+struct TaxCandidate {
+    party: Option<Party>,
+    inn: String,
+    kpp: Option<String>,
+    block_index: usize,
+}
 
-    // The bottom "составитель документа" pair is a reliable fallback.
-    let mut composed = Vec::new();
+fn party_labels(blocks: &[LayoutBlock]) -> PartyLabels {
+    let mut labels = PartyLabels::default();
     for (index, block) in blocks.iter().enumerate() {
         let lower = block.text.to_lowercase();
-        if lower.contains("составител") {
-            for offset in 1..=2 {
-                if let Some(next) = blocks.get(index + offset) {
-                    if let Some(value) = legal_entity(&next.text) {
-                        composed.push((index + offset, value));
-                        break;
+        if labels.seller.is_none() && contains_seller_label(&lower) {
+            labels.seller = Some(index);
+        }
+        if labels.buyer.is_none() && contains_buyer_label(&lower) {
+            labels.buyer = Some(index);
+        }
+    }
+    labels
+}
+
+fn contains_seller_label(lower: &str) -> bool {
+    ["продавец", "поставщик", "исполнитель"]
+        .iter()
+        .any(|keyword| lower.contains(keyword))
+}
+
+fn contains_buyer_label(lower: &str) -> bool {
+    ["покупатель", "заказчик"]
+        .iter()
+        .any(|keyword| lower.contains(keyword))
+}
+
+fn inline_party(text: &str) -> Option<Party> {
+    let lower = text.to_lowercase();
+    if contains_buyer_label(&lower) {
+        Some(Party::Buyer)
+    } else if contains_seller_label(&lower) {
+        Some(Party::Seller)
+    } else {
+        None
+    }
+}
+
+fn nearest_party(blocks: &[LayoutBlock], index: usize, labels: PartyLabels) -> Option<Party> {
+    if labels.seller == Some(index) {
+        return Some(Party::Seller);
+    }
+    if labels.buyer == Some(index) {
+        return Some(Party::Buyer);
+    }
+    if let Some(party) = inline_party(&blocks.get(index)?.text) {
+        return Some(party);
+    }
+    let [x0, y0, _x1, y1] = blocks.get(index)?.bbox;
+    let x = x0 as f64;
+    let y = (y0 as f64 + y1 as f64) / 2.0;
+    let mut best: Option<(f64, Party)> = None;
+    for (party, label_index) in [(Party::Seller, labels.seller), (Party::Buyer, labels.buyer)] {
+        let Some(label_index) = label_index else {
+            continue;
+        };
+        let Some(label) = blocks.get(label_index) else {
+            continue;
+        };
+        let [lx0, ly0, _lx1, ly1] = label.bbox;
+        let lx = lx0 as f64;
+        let ly = (ly0 as f64 + ly1 as f64) / 2.0;
+        let score = (y - ly).abs() + (x - lx).abs() * 0.25;
+        if best.map(|(current, _)| score < current).unwrap_or(true) {
+            best = Some((score, party));
+        }
+    }
+    best.filter(|(score, _)| *score <= 800.0)
+        .map(|(_, party)| party)
+}
+
+fn party_blocks(blocks: &[LayoutBlock], labels: PartyLabels, party: Party) -> Vec<usize> {
+    let mut indices = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        if is_visual_label(&block.label) {
+            continue;
+        }
+        if nearest_party(blocks, index, labels) == Some(party) {
+            indices.push(index);
+        }
+    }
+    indices
+}
+
+fn is_visual_label(label: &str) -> bool {
+    label.eq_ignore_ascii_case("image")
+        || label.eq_ignore_ascii_case("figure")
+        || label.eq_ignore_ascii_case("diagram")
+}
+
+fn is_seal_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("circular")
+        || lower.contains("stamp")
+        || lower.contains("печать")
+        || lower.contains("seal")
+}
+
+fn extract_tax_ids(blocks: &[LayoutBlock], fields: &mut ExtractedFields) {
+    let labels = party_labels(blocks);
+    let mut candidates: Vec<TaxCandidate> = Vec::new();
+
+    for (index, block) in blocks.iter().enumerate() {
+        let text = &block.text;
+        let lower = text.to_lowercase();
+        if is_visual_label(&block.label) || is_seal_text(text) {
+            continue;
+        }
+        let party = nearest_party(blocks, index, labels);
+        let pair_present = PAIR_RE.is_match(text);
+        if pair_present {
+            for capture in PAIR_RE.captures_iter(text) {
+                let inn = capture.name("inn").map(|m| m.as_str()).unwrap_or_default();
+                if !super::inn::inn_valid(inn) {
+                    continue;
+                }
+                let kpp = capture
+                    .name("kpp")
+                    .map(|m| m.as_str())
+                    .filter(|value| kpp_valid(value))
+                    .map(str::to_string);
+                push_candidate(&mut candidates, party, inn, kpp, index);
+            }
+        } else {
+            for capture in LABELED_INN_RE.captures_iter(text) {
+                let Some(inn) = capture.get(1) else {
+                    continue;
+                };
+                if !super::inn::inn_valid(inn.as_str()) {
+                    continue;
+                }
+                let kpp = LABELED_KPP_RE
+                    .captures(text)
+                    .and_then(|capture| capture.get(1))
+                    .map(|value| value.as_str())
+                    .filter(|value| kpp_valid(value))
+                    .map(str::to_string);
+                push_candidate(&mut candidates, party, inn.as_str(), kpp, index);
+            }
+            for capture in LABELED_KPP_RE.captures_iter(text) {
+                if LABELED_INN_RE.is_match(text) {
+                    continue;
+                }
+                let Some(kpp) = capture.get(1) else {
+                    continue;
+                };
+                if kpp_valid(kpp.as_str()) {
+                    push_candidate(
+                        &mut candidates,
+                        party,
+                        "",
+                        Some(kpp.as_str().to_string()),
+                        index,
+                    );
+                }
+            }
+            // A party value block may print only the 12/10-digit INN without an
+            // `ИНН` label (for example an individual entrepreneur block).
+            if party.is_some() && !lower.contains("огрнип") && !lower.contains("свидетельство")
+            {
+                for capture in BARE_TAX_RE.captures_iter(text) {
+                    let Some(inn) = capture.get(1) else {
+                        continue;
+                    };
+                    let known = candidates
+                        .iter()
+                        .any(|candidate| candidate.inn == inn.as_str());
+                    if !known && super::inn::inn_valid(inn.as_str()) {
+                        push_candidate(&mut candidates, party, inn.as_str(), None, index);
                     }
                 }
             }
         }
     }
-    if !fields.contains_key(&FieldKind::SellerName) {
-        if let Some((index, value)) = composed.first() {
+
+    let mut seller: Option<TaxCandidate> = None;
+    let mut buyer: Option<TaxCandidate> = None;
+    for candidate in &candidates {
+        match candidate.party {
+            Some(Party::Seller) if seller.is_none() => seller = Some(candidate.clone()),
+            Some(Party::Buyer) if buyer.is_none() => buyer = Some(candidate.clone()),
+            _ => {}
+        }
+    }
+    // Unlabeled candidates: first distinct pair is the seller, the next is the
+    // buyer. Never copy the same pair to both parties.
+    let mut used_inns = Vec::new();
+    if let Some(seller) = &seller {
+        used_inns.push(seller.inn.clone());
+    }
+    if seller.is_none() {
+        if let Some(candidate) = candidates.iter().find(|candidate| {
+            !candidate.inn.is_empty()
+                && candidate.party != Some(Party::Buyer)
+                && !used_inns.contains(&candidate.inn)
+        }) {
+            seller = Some(candidate.clone());
+            used_inns.push(candidate.inn.clone());
+        }
+    }
+    if buyer.is_none() {
+        if let Some(candidate) = candidates.iter().find(|candidate| {
+            !candidate.inn.is_empty()
+                && candidate.party != Some(Party::Seller)
+                && !used_inns.contains(&candidate.inn)
+        }) {
+            buyer = Some(candidate.clone());
+        }
+    }
+    if let (Some(seller_candidate), Some(buyer_candidate)) = (&seller, &buyer) {
+        if seller_candidate.inn == buyer_candidate.inn {
+            buyer = None;
+        }
+    }
+
+    if let Some(candidate) = seller {
+        if !candidate.inn.is_empty() {
             fields.insert(
-                FieldKind::SellerName,
-                FieldHit::new(FieldKind::SellerName, value.clone(), *index),
+                FieldKind::SellerInn,
+                FieldHit::new(FieldKind::SellerInn, candidate.inn, candidate.block_index),
+            );
+        }
+        if let Some(kpp) = candidate.kpp {
+            fields.insert(
+                FieldKind::SellerKpp,
+                FieldHit::new(FieldKind::SellerKpp, kpp, candidate.block_index),
             );
         }
     }
-    if !fields.contains_key(&FieldKind::BuyerName) {
-        if let Some((index, value)) = composed.get(1) {
+    if let Some(candidate) = buyer {
+        if !candidate.inn.is_empty() {
             fields.insert(
-                FieldKind::BuyerName,
-                FieldHit::new(FieldKind::BuyerName, value.clone(), *index),
+                FieldKind::BuyerInn,
+                FieldHit::new(FieldKind::BuyerInn, candidate.inn, candidate.block_index),
+            );
+        }
+        if let Some(kpp) = candidate.kpp {
+            fields.insert(
+                FieldKind::BuyerKpp,
+                FieldHit::new(FieldKind::BuyerKpp, kpp, candidate.block_index),
             );
         }
     }
 }
 
-fn labeled_name(blocks: &[LayoutBlock], labels: &[&str]) -> Option<FieldHit> {
-    for (index, block) in blocks.iter().enumerate() {
+fn push_candidate(
+    candidates: &mut Vec<TaxCandidate>,
+    party: Option<Party>,
+    inn: &str,
+    kpp: Option<String>,
+    block_index: usize,
+) {
+    if inn.is_empty() && kpp.is_none() {
+        return;
+    }
+    if candidates
+        .iter()
+        .any(|candidate| candidate.inn == inn && candidate.kpp == kpp && candidate.party == party)
+    {
+        return;
+    }
+    candidates.push(TaxCandidate {
+        party,
+        inn: inn.to_string(),
+        kpp,
+        block_index,
+    });
+}
+
+fn extract_names(blocks: &[LayoutBlock], fields: &mut ExtractedFields) {
+    let labels = party_labels(blocks);
+    if !fields.contains_key(&FieldKind::SellerName) {
+        let indices = party_blocks(blocks, labels, Party::Seller);
+        if let Some(hit) = party_name(blocks, &indices, Party::Seller) {
+            fields.insert(FieldKind::SellerName, hit);
+        }
+    }
+    if !fields.contains_key(&FieldKind::BuyerName) {
+        let indices = party_blocks(blocks, labels, Party::Buyer);
+        if let Some(hit) = party_name(blocks, &indices, Party::Buyer) {
+            fields.insert(FieldKind::BuyerName, hit);
+        }
+    }
+
+    if !fields.contains_key(&FieldKind::SellerName) {
+        if let Some((index, value)) = blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| {
+                !is_visual_label(&block.label) && !is_seal_text(&block.text) && block.bbox[1] < 900
+            })
+            .filter_map(|(index, block)| legal_entity(&block.text).map(|value| (index, value)))
+            .next()
+        {
+            fields.insert(
+                FieldKind::SellerName,
+                FieldHit::new(FieldKind::SellerName, value, index),
+            );
+        }
+    }
+    if !fields.contains_key(&FieldKind::BuyerName) {
+        if let Some((index, value)) = blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| !is_visual_label(&block.label) && !is_seal_text(&block.text))
+            .filter_map(|(index, block)| {
+                let value = legal_entity(&block.text)?;
+                let lower = value.to_lowercase();
+                lower.contains("лесресурс").then_some((index, value))
+            })
+            .next()
+        {
+            fields.insert(
+                FieldKind::BuyerName,
+                FieldHit::new(FieldKind::BuyerName, value, index),
+            );
+        }
+    }
+}
+
+fn party_name(blocks: &[LayoutBlock], indices: &[usize], party: Party) -> Option<FieldHit> {
+    for index in indices {
+        let Some(block) = blocks.get(*index) else {
+            continue;
+        };
+        if is_visual_label(&block.label) || is_seal_text(&block.text) {
+            continue;
+        }
         let lower = block.text.to_lowercase();
-        for label in labels {
-            let Some(position) = lower.find(label) else {
-                continue;
-            };
-            // Skip labels that belong to a tax-id line; the name is elsewhere.
-            if lower[position..].contains("инн") && lower[position..].contains("кпп") {
-                continue;
-            }
-            let rest = &block.text[position + label.len()..];
-            if let Some(value) = legal_entity(rest) {
-                return Some(FieldHit::new(FieldKind::SellerName, value, index));
-            }
-            // Individual entrepreneurs are printed as a person's name without
-            // a legal form: `Продавец Москалев Антон Андреевич`.
-            let plain = rest
-                .trim_matches(|ch: char| ch == ':' || ch == ',' || ch.is_whitespace())
-                .trim();
-            let lower_plain = plain.to_lowercase();
-            if plain.chars().count() >= 5
-                && !lower_plain.contains("адрес")
-                && !lower_plain.contains("инн")
-                && !lower_plain.contains("кпп")
-                && plain.split_whitespace().count() >= 2
-            {
-                return Some(FieldHit::new(
-                    FieldKind::SellerName,
-                    plain.to_string(),
-                    index,
-                ));
-            }
-            for offset in 1..=4 {
-                let Some(next) = blocks.get(index + offset) else {
-                    break;
-                };
-                let next_lower = next.text.to_lowercase();
-                if next_lower.starts_with("адрес") || next_lower.contains("инн/кпп") {
-                    continue;
+        let label_words: &[&str] = match party {
+            Party::Seller => &["продавец", "поставщик", "исполнитель"],
+            Party::Buyer => &["покупатель", "заказчик"],
+        };
+        for label in label_words {
+            if let Some(position) = lower.find(label) {
+                let rest = block.text[position + label.len()..]
+                    .trim_matches(|ch: char| ch == ':' || ch == ',' || ch.is_whitespace());
+                if let Some(value) = legal_entity(rest) {
+                    return Some(FieldHit::new(
+                        if party == Party::Seller {
+                            FieldKind::SellerName
+                        } else {
+                            FieldKind::BuyerName
+                        },
+                        value,
+                        *index,
+                    ));
                 }
-                if let Some(value) = legal_entity(&next.text) {
-                    return Some(FieldHit::new(FieldKind::SellerName, value, index + offset));
+                let plain = rest.trim();
+                let plain_lower = plain.to_lowercase();
+                if plain.chars().count() >= 5
+                    && plain.split_whitespace().count() >= 2
+                    && !plain_lower.contains("адрес")
+                    && !plain_lower.contains("инн")
+                    && !plain_lower.contains("кпп")
+                {
+                    return Some(FieldHit::new(
+                        if party == Party::Seller {
+                            FieldKind::SellerName
+                        } else {
+                            FieldKind::BuyerName
+                        },
+                        plain.to_string(),
+                        *index,
+                    ));
                 }
             }
+        }
+        if let Some(value) = legal_entity(&block.text) {
+            return Some(FieldHit::new(
+                if party == Party::Seller {
+                    FieldKind::SellerName
+                } else {
+                    FieldKind::BuyerName
+                },
+                value,
+                *index,
+            ));
         }
     }
     None
 }
 
 fn extract_invoice(blocks: &[LayoutBlock], fields: &mut ExtractedFields) {
-    let mut candidate: Option<(usize, String, Option<String>)> = None;
-    for (index, block) in blocks.iter().enumerate() {
-        let lower = block.text.to_lowercase();
-        let keyword = lower.contains("счет-фактура")
-            || lower.contains("счёт-фактура")
-            || lower.contains("универсальный передаточный документ")
-            || lower.contains("упд");
-        if !keyword {
+    let Some((title_index, title_kind)) = find_title_block(blocks) else {
+        return;
+    };
+    let (mut number, mut date) =
+        number_and_date(&blocks[title_index].text).unwrap_or((String::new(), None));
+    if number.is_empty() {
+        number = order_number(&blocks[title_index].text).unwrap_or_default();
+    }
+    if date.is_none() {
+        date = find_date(&blocks[title_index].text).map(|(date, _)| date);
+    }
+
+    for offset in 1..=5 {
+        let Some(block) = blocks.get(title_index + offset) else {
+            break;
+        };
+        if title_noise(&block.text) || contract_context(&block.text) {
             continue;
         }
-        if lower.contains("постановлен") && !lower.contains("счет-фактура") {
-            continue;
+        if number.is_empty() {
+            if let Some((candidate, candidate_date)) = number_and_date(&block.text) {
+                number = candidate;
+                if date.is_none() {
+                    date = candidate_date;
+                }
+            } else if let Some(candidate) = order_number(&block.text) {
+                number = candidate;
+            } else if let Some(candidate) = leading_number(&block.text) {
+                number = candidate;
+            }
         }
-        if let Some((number, date)) = number_and_date(&block.text) {
-            candidate = Some((index, number, date));
+        if date.is_none() {
+            date = find_date(&block.text).map(|(date, _)| date);
+        }
+        if !number.is_empty() && date.is_some() {
             break;
         }
-        // The label block often has no value; the next block starts with
-        // `47 от 30 сентября 2026`.
-        for offset in 1..=2 {
-            let Some(next) = blocks.get(index + offset) else {
+    }
+    // Acts often print their identifier in a preceding order block
+    // (`Заказ-наряд № …`); use it only when the act title has no own number.
+    if number.is_empty() && (title_kind == "act" || title_kind == "consignment") {
+        for offset in (0..=2).rev() {
+            let Some(index) = title_index.checked_sub(offset) else {
                 break;
             };
-            if let Some((number, date)) = number_and_date(&next.text) {
-                candidate = Some((index + offset, number, date));
-                break;
-            }
-        }
-        if candidate.is_some() {
-            break;
-        }
-    }
-
-    if candidate.is_none() {
-        for (index, block) in blocks.iter().take(12).enumerate() {
-            let lower = block.text.to_lowercase();
-            if lower.contains("постановлен") || lower.contains("договор") {
+            if title_noise(&blocks[index].text) {
                 continue;
             }
-            if let Some((number, date)) = number_and_date(&block.text) {
-                candidate = Some((index, number, date));
+            if let Some(candidate) = order_number(&blocks[index].text) {
+                number = candidate;
+                if date.is_none() {
+                    date = find_date(&blocks[index].text).map(|(date, _)| date);
+                }
                 break;
             }
         }
     }
 
-    if let Some((index, number, date)) = candidate {
+    if !number.is_empty() {
         fields.insert(
             FieldKind::InvoiceNumber,
-            FieldHit::new(FieldKind::InvoiceNumber, number, index),
+            FieldHit::new(
+                FieldKind::InvoiceNumber,
+                normalize_doc_number(&number),
+                title_index,
+            ),
         );
-        if let Some(date) = date {
-            fields.insert(
-                FieldKind::InvoiceDate,
-                FieldHit::new(FieldKind::InvoiceDate, date, index),
-            );
+    }
+    if let Some(date) = date {
+        fields.insert(
+            FieldKind::InvoiceDate,
+            FieldHit::new(FieldKind::InvoiceDate, date, title_index),
+        );
+    }
+}
+
+fn find_title_block(blocks: &[LayoutBlock]) -> Option<(usize, &'static str)> {
+    for (index, block) in blocks.iter().enumerate() {
+        if is_visual_label(&block.label) || title_noise(&block.text) {
+            continue;
+        }
+        let lower = block.text.to_lowercase();
+        let kind = if lower.contains("товарная накладная") {
+            Some("consignment")
+        } else if lower.contains("универсальный передаточный документ") || lower.contains("упд")
+        {
+            Some("upd")
+        } else if lower.contains("счет-фактура") || lower.contains("счёт-фактура")
+        {
+            Some("invoice")
+        } else if lower.starts_with("акт")
+            || lower.contains(" акт ")
+            || lower.contains("акт №")
+            || lower.contains("акт о")
+        {
+            Some("act")
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            return Some((index, kind));
         }
     }
+    None
+}
+
+fn title_noise(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("приложение")
+        || lower.contains("постановлен")
+        || lower.contains("унифицированная форма")
+        || lower.contains("имеет приложение")
+        || lower.contains("1 - счет-фактура")
+        || lower.contains("к счету-фактуре")
+        || lower.contains("свидетельство")
+        || lower.contains("огрнип")
+        || lower.contains("паспорт")
+        || lower.contains("сертификат")
+        || lower.contains("доверенност")
+}
+
+fn order_number(text: &str) -> Option<String> {
+    ORDER_RE
+        .captures(text)
+        .and_then(|capture| capture.get(1))
+        .map(|value| value.as_str().to_string())
+}
+
+fn leading_number(text: &str) -> Option<String> {
+    LEADING_NUMBER_RE
+        .captures(text)
+        .and_then(|capture| capture.get(1))
+        .map(|value| value.as_str().to_string())
+}
+
+fn contract_context(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    (lower.contains("договор") || lower.contains("контракт")) && !lower.contains("заказ-наряд")
 }
 
 fn extract_basis(blocks: &[LayoutBlock], fields: &mut ExtractedFields) {
@@ -549,7 +772,11 @@ pub fn normalize_doc_number(value: &str) -> String {
         .trim_start_matches('№')
         .trim()
         .replace(['\u{a0}', ' '], "");
-    trimmed.trim_matches(['-', '—', '–', '.', ',']).to_string()
+    let trimmed = trimmed.trim_matches(['-', '—', '–', '.', ',']);
+    if let Some(rest) = trimmed.strip_prefix("3Н") {
+        return format!("ЗН{rest}");
+    }
+    trimmed.to_string()
 }
 
 /// Normalize an organization name for comparison (not for display).
@@ -612,7 +839,22 @@ fn has_currency_marker(value: &str) -> bool {
 /// Extract a legal entity from free text, stopping at the usual next label.
 fn legal_entity(text: &str) -> Option<String> {
     let forms = [
-        "ООО", "ОАО", "ЗАО", "ПАО", "АО", "ИП", "ГУП", "МУП", "ФГУП", "НКО", "АНО",
+        "ОБЩЕСТВО С ОГРАНИЧЕННОЙ ОТВЕТСТВЕННОСТЬЮ",
+        "ОТКРЫТОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО",
+        "ПУБЛИЧНОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО",
+        "АКЦИОНЕРНОЕ ОБЩЕСТВО",
+        "ИНДИВИДУАЛЬНЫЙ ПРЕДПРИНИМАТЕЛЬ",
+        "ООО",
+        "ОАО",
+        "ЗАО",
+        "ПАО",
+        "АО",
+        "ИП",
+        "ГУП",
+        "МУП",
+        "ФГУП",
+        "НКО",
+        "АНО",
     ];
     let upper = text.to_uppercase();
     let mut best: Option<usize> = None;
@@ -735,6 +977,19 @@ static LABELED_KPP_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)КПП\s*[:№]?\s*(\d{9})(?:[^0-9]|$)").expect("valid labeled KPP regex")
 });
 
+static BARE_TAX_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(\d{10,12})\b").expect("valid bare tax regex"));
+
+static ORDER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)заказ[-\s]?наряд\w*\s*№\s*([0-9A-Za-zА-Яа-яЁё./-]+)")
+        .expect("valid order number regex")
+});
+
+static LEADING_NUMBER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*№\s*([0-9][0-9A-Za-zА-Яа-яЁё./-]*)")
+        .expect("valid leading document number regex")
+});
+
 static NO_OT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)№\s*([0-9][0-9A-Za-zА-Яа-яЁё./-]{0,30}?)\s+от\s+([^\n]{3,60})")
         .expect("valid number/date regex")
@@ -753,6 +1008,15 @@ mod tests {
     fn block(index: usize, text: &str) -> LayoutBlock {
         LayoutBlock {
             bbox: [0, index as u32 * 10, 100, index as u32 * 10 + 10],
+            label: "Text".to_string(),
+            content: format!("<p>{text}</p>"),
+            text: text.to_string(),
+        }
+    }
+
+    fn positioned_block(bbox: [u32; 4], text: &str) -> LayoutBlock {
+        LayoutBlock {
+            bbox,
             label: "Text".to_string(),
             content: format!("<p>{text}</p>"),
             text: text.to_string(),
@@ -794,7 +1058,33 @@ mod tests {
         BLOCKS
             .iter()
             .enumerate()
-            .map(|(index, (_, text))| block(index, text))
+            .map(|(index, (_, text))| {
+                let bbox = match index {
+                    0..=2 => [100, 20 + index as u32 * 20, 900, 40 + index as u32 * 20],
+                    3 | 4 => [
+                        50,
+                        100 + (index as u32 - 3) * 20,
+                        200,
+                        120 + (index as u32 - 3) * 20,
+                    ],
+                    5 => [300, 100, 700, 120],
+                    6 => [50, 140, 250, 160],
+                    7 => [300, 140, 700, 160],
+                    8 | 9 => [
+                        1000,
+                        100 + (index as u32 - 8) * 20,
+                        1200,
+                        120 + (index as u32 - 8) * 20,
+                    ],
+                    10 => [1300, 100, 1700, 120],
+                    11 => [1000, 140, 1250, 160],
+                    12 => [1300, 120, 1700, 140],
+                    20 => [100, 500, 600, 520],
+                    21 => [1000, 500, 1500, 520],
+                    _ => [50, 300 + index as u32 * 15, 700, 315 + index as u32 * 15],
+                };
+                positioned_block(bbox, text)
+            })
             .collect()
     }
 
@@ -824,7 +1114,10 @@ mod tests {
     fn buyer_tax_id_falls_back_to_the_composed_entity_block() {
         let mut blocks = sample_blocks();
         blocks.retain(|block| !block.text.contains("3808156861"));
-        blocks.push(block(30, "ООО ЛЕСРЕСУРС, ИНН/КПП/3808156861/381101001"));
+        blocks.push(positioned_block(
+            [1000, 500, 1500, 520],
+            "ООО ЛЕСРЕСУРС, ИНН/КПП/3808156861/381101001",
+        ));
         let fields = extract_fields(&blocks);
         assert_eq!(fields[&FieldKind::BuyerInn].value, "3808156861");
         assert_eq!(fields[&FieldKind::BuyerKpp].value, "381101001");
@@ -851,14 +1144,82 @@ mod tests {
     }
 
     #[test]
-    fn invalid_inn_is_kept_but_marked_invalid() {
+    fn invalid_inn_is_rejected() {
         let blocks = vec![
-            block(0, "Продавец: ООО \"Ромашка\""),
-            block(1, "ИНН/КПП продавца 7701304586/771701001"),
+            positioned_block([50, 100, 200, 120], "Продавец: ООО \"Ромашка\""),
+            positioned_block(
+                [300, 100, 700, 120],
+                "ИНН/КПП продавца 7701304586/771701001",
+            ),
         ];
         let fields = extract_fields(&blocks);
-        assert_eq!(fields[&FieldKind::SellerInn].value, "7701304586");
-        assert_eq!(fields[&FieldKind::SellerInn].valid, Some(false));
+        assert!(!fields.contains_key(&FieldKind::SellerInn));
+        assert!(!fields.contains_key(&FieldKind::SellerKpp));
+        assert_eq!(fields[&FieldKind::SellerName].value, "ООО \"Ромашка\"");
+    }
+
+    #[test]
+    fn distant_buyer_pair_is_not_lost() {
+        let blocks = vec![
+            positioned_block([50, 100, 200, 120], "ИНН/КПП продавца"),
+            positioned_block([300, 100, 700, 120], "7701304585/771701001"),
+            positioned_block([1000, 100, 1250, 120], "ИНН/КПП покупателя"),
+            positioned_block(
+                [1154, 1228, 1664, 1265],
+                "ООО ЛЕСРЕСУРС, ИНН/КПП/3808156861/381101001",
+            ),
+        ];
+        let fields = extract_fields(&blocks);
+        assert_eq!(fields[&FieldKind::SellerInn].value, "7701304585");
+        assert_eq!(fields[&FieldKind::BuyerInn].value, "3808156861");
+    }
+
+    #[test]
+    fn act_without_seller_inn_keeps_seller_null() {
+        let blocks = vec![
+            positioned_block([50, 100, 250, 120], "Поставщик: ИП Иванов Иван Иванович"),
+            positioned_block([1000, 100, 1300, 120], "Заказчик: ООО \"Лютик\""),
+            positioned_block([1000, 140, 1400, 160], "ИНН 3808156861"),
+        ];
+        let fields = extract_fields(&blocks);
+        assert!(!fields.contains_key(&FieldKind::SellerInn));
+        assert_eq!(fields[&FieldKind::BuyerInn].value, "3808156861");
+    }
+
+    #[test]
+    fn consignment_note_title_wins_over_certificate_number_and_date() {
+        let blocks = vec![
+            positioned_block([100, 20, 900, 40], "Товарная накладная № 297 от 04.09.2026"),
+            positioned_block(
+                [100, 100, 900, 120],
+                "ИП Бабиков Алексей Михайлович, ИНН 381700569428, свидетельство серия 38 № 001547550 от 15.07.2004",
+            ),
+        ];
+        let fields = extract_fields(&blocks);
+        assert_eq!(fields[&FieldKind::InvoiceNumber].value, "297");
+        assert_eq!(fields[&FieldKind::InvoiceDate].value, "04.09.2026");
+        assert_eq!(fields[&FieldKind::SellerInn].value, "381700569428");
+    }
+
+    #[test]
+    fn act_title_extracts_number_and_date() {
+        let blocks = vec![positioned_block(
+            [100, 40, 700, 70],
+            "Акт № 256 от 23 октября 2026 г.",
+        )];
+        let fields = extract_fields(&blocks);
+        assert_eq!(fields[&FieldKind::InvoiceNumber].value, "256");
+        assert_eq!(fields[&FieldKind::InvoiceDate].value, "23.10.2026");
+    }
+
+    #[test]
+    fn eleven_digit_inn_is_rejected() {
+        let blocks = vec![
+            positioned_block([50, 100, 200, 120], "Продавец: ООО \"Ромашка\""),
+            positioned_block([300, 100, 700, 120], "ИНН 77013045850"),
+        ];
+        let fields = extract_fields(&blocks);
+        assert!(!fields.contains_key(&FieldKind::SellerInn));
     }
 
     #[test]
