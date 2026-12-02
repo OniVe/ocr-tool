@@ -100,8 +100,8 @@ fn tr(lang: Lang, ru: &'static str) -> &'static str {
         return ru;
     }
     let (en, zh) = match ru {
-        "ЛОКАЛЬНОЕ РАСПОЗНАВАНИЕ ДОКУМЕНТОВ · БЕЗ ОБЛАКА" => {
-            ("LOCAL DOCUMENT RECOGNITION · NO CLOUD", "本地文档识别 · 无需云端")
+        "РАСПОЗНАВАНИЕ ДОКУМЕНТОВ · БЕЗ ОБЛАКА" => {
+            ("DOCUMENT RECOGNITION · NO CLOUD", "文档识别 · 无需云端")
         }
         "Закрыть" => ("Close", "关闭"),
         "Восстановить" => ("Restore", "还原"),
@@ -1313,7 +1313,7 @@ fn header(app: &mut OcrApp, ctx: &egui::Context) {
                         ui.vertical(|ui| {
                             ui.label(pixel_text("OCR TOOL", 22.0, INK));
                             ui.label(mono_text(
-                                tr(app.lang, "ЛОКАЛЬНОЕ РАСПОЗНАВАНИЕ ДОКУМЕНТОВ · БЕЗ ОБЛАКА"),
+                                tr(app.lang, "РАСПОЗНАВАНИЕ ДОКУМЕНТОВ · БЕЗ ОБЛАКА"),
                                 9.0,
                                 MUTED,
                             ));
