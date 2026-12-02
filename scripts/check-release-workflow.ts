@@ -104,8 +104,8 @@ const releaseScript: string = releaseStep.run;
 for (const fragment of [
   'if gh release view "$GITHUB_REF_NAME"',
   'gh release upload "$GITHUB_REF_NAME" dist/* --clobber',
-  'gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME Release of ocr-tool" --notes-file body.md',
-  'gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME Release of ocr-tool" --notes-file body.md',
+  'gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME Release of ocr-tool" --notes-file body.md',
+  'gh release edit "$GITHUB_REF_NAME" --draft=false --title "$GITHUB_REF_NAME Release of ocr-tool" --notes-file body.md',
 ]) {
   if (!releaseScript.includes(fragment)) {
     fail(`release step is missing: ${fragment}`);
@@ -123,18 +123,21 @@ const composeScript = composeStep.run;
 if (!composeScript.includes("awk -v v=\"$version\"")) {
   fail("release body gate must use a literal awk prefix check");
 }
-if (!composeScript.includes("in_fence") || !composeScript.includes("in_comment")) {
-  fail("release body gate must ignore fenced code and HTML comments");
+if (!composeScript.includes("lead <= 3")) {
+  fail("release body gate must limit the heading indentation to three spaces");
 }
-if (
-  !composeScript.includes("fence_char = substr(body, 1, 1)") ||
-  !composeScript.includes("fence_len = 0") ||
-  !composeScript.includes("run >= fence_len")
-) {
-  fail("release body gate must remember the opening fence marker and length");
+if (!composeScript.includes('index(body, "## [" v "]") == 1')) {
+  fail("release body gate must match the heading at the start of the first non-empty line");
 }
-if (!composeScript.includes('index(line, "## [" v "]") == 1')) {
-  fail("release body gate must match the heading at the start of the line");
+for (const literal of [
+  'index(line, "ocr-tool-" v "-windows-x64.zip")',
+  'index(line, "ocr-tool-" v "-linux-x64.tar.gz")',
+  'index(line, "ocr-tool-" v "-macos-arm64.tar.gz")',
+  'index(line, "blob/v" v "/CHANGELOG.md")',
+]) {
+  if (!composeScript.includes(literal)) {
+    fail(`release body gate must check a literal release-body string: ${literal}`);
+  }
 }
 if (composeScript.includes("grep -q")) {
   fail("release body gate must not use regex grep");
@@ -156,39 +159,56 @@ function releaseBodyGate(body: string, version = "0.3.0"): number {
   return runShell(work, composeScript, { GITHUB_REF_NAME: `v${version}` }).status ?? 1;
 }
 
-for (const body of [
-  "## [0.3.0]\n",
-  "## [0.3.0](https://example.test)\n",
-  "   ## [0.3.0]\n",
-  "## [0.3.0]\r\n",
-  "```\n~~~\n```\n## [0.3.0]\n",
-  "````\n```\n````\n## [0.3.0]\n",
-  "`````\n````\n`````\n## [0.3.0]\n",
-  "````\n~~~\n````\n## [0.3.0]\n",
-  "````\n````   \n## [0.3.0]\n",
-]) {
+function validReleaseBody(
+  version = "0.3.0",
+  heading = `## [${version}]`,
+): string {
+  return [
+    heading,
+    "",
+    `- Windows: \`ocr-tool-${version}-windows-x64.zip\``,
+    `- Linux: \`ocr-tool-${version}-linux-x64.tar.gz\``,
+    `- macOS: \`ocr-tool-${version}-macos-arm64.tar.gz\``,
+    `- Details: [CHANGELOG.md](https://github.com/onive/ocr-tool/blob/v${version}/CHANGELOG.md)`,
+    "",
+  ].join("\n");
+}
+
+const validBodies = [
+  validReleaseBody(),
+  validReleaseBody("0.3.0", "## [0.3.0](https://example.test)"),
+  validReleaseBody("0.3.0", "   ## [0.3.0]"),
+  validReleaseBody().replace(/\n/g, "\r\n"),
+  `\n\n${validReleaseBody()}`,
+];
+for (const body of validBodies) {
   if (releaseBodyGate(body) !== 0) {
-    fail(`release gate rejected a valid H2 heading: ${JSON.stringify(body)}`);
+    fail(`release gate rejected a valid release body: ${JSON.stringify(body)}`);
   }
 }
-for (const body of [
-  "### [0.3.0]\n",
-  "text ## [0.3.0]\n",
-  "## [0.3.0-rc1]\n",
-  "## [0x2y0]\n",
-  "```\n## [0.3.0]\n```\n",
-  "<!--\n## [0.3.0]\n-->\n",
-  "<!-- ## [0.3.0] -->\n",
-  "    ## [0.3.0]\n",
-  "```\n~~~\n## [0.3.0]\n```\n",
-  "````\n```\n## [0.3.0]\n```\n````\n",
-  "`````\n````\n## [0.3.0]\n`````\n",
-  "~~~~\n~~~\n## [0.3.0]\n~~~\n~~~~\n",
-  "````\n~~~~\n## [0.3.0]\n````\n",
-  "````\n````x\n## [0.3.0]\n````\n",
-]) {
+
+const validBody = validReleaseBody();
+const invalidBodies = [
+  validReleaseBody("0.3.0", "### [0.3.0]"),
+  validReleaseBody("0.3.0", "text ## [0.3.0]"),
+  validReleaseBody("0.3.0", "## [0.3.0-rc1]"),
+  validReleaseBody("0.3.0", "## [0x2y0]"),
+  validReleaseBody("0.3.0", "    ## [0.3.0]"),
+  "```\n" + validBody,
+  "<!--\n-->\n" + validBody,
+  "<!-- x --> " + validBody,
+  "<div>\n" + validBody + "</div>\n",
+  "> " + validBody,
+  validBody.replace("ocr-tool-0.3.0-windows-x64.zip", ""),
+  validBody.replace(
+    "ocr-tool-0.3.0-windows-x64.zip",
+    "ocr-tool-0.3.1-windows-x64.zip",
+  ),
+  validBody.replace("blob/v0.3.0/CHANGELOG.md", "CHANGELOG.md"),
+];
+for (const body of invalidBodies) {
   if (releaseBodyGate(body) === 0) {
-    fail(`release gate accepted a non-H2 heading: ${JSON.stringify(body)}`);
+    fail(`release gate accepted an invalid release body: ${JSON.stringify(body)}`);
   }
 }
 
@@ -423,7 +443,7 @@ for (const fragment of [
 
 type BranchResult = { status: number; stdout: string; stderr: string; commands: string[] };
 
-function runBranch(viewRc: number): BranchResult {
+function runBranch(viewRc: number, uploadRc = 0): BranchResult {
   const work = mkdtempSync(join(tmpdir(), "ocr-release-check-"));
   const bin = join(work, "bin");
   const dist = join(work, "dist");
@@ -440,6 +460,7 @@ function runBranch(viewRc: number): BranchResult {
       "#!/bin/sh",
       'printf "%s\\n" "$*" >> "$GH_LOG"',
       'if [ "$1 $2" = "release view" ]; then exit "${GH_VIEW_RC:-1}"; fi',
+      'if [ "$1 $2" = "release upload" ]; then exit "${GH_UPLOAD_RC:-0}"; fi',
       "exit 0",
       "",
     ].join("\n"),
@@ -456,6 +477,7 @@ function runBranch(viewRc: number): BranchResult {
       'export PATH="$(cd "$BIN" && pwd):$PATH"',
       'export GH_LOG="$WORK/gh.log"',
       'export GH_VIEW_RC="$VIEW_RC"',
+      'export GH_UPLOAD_RC="$UPLOAD_RC"',
       'export GITHUB_REF_NAME=v9.9.9',
       'export GH_TOKEN=test-token',
       'export GH_REPO=test/repo',
@@ -471,6 +493,7 @@ function runBranch(viewRc: number): BranchResult {
       WORK: work,
       BIN: bin,
       VIEW_RC: String(viewRc),
+      UPLOAD_RC: String(uploadRc),
     },
   });
   if (result.error) fail(`cannot run bash: ${result.error.message}`);
@@ -494,16 +517,20 @@ function runBranch(viewRc: number): BranchResult {
 
 const archive = "dist/ocr-tool-0.3.0-windows-x64.zip";
 const title = "v9.9.9 Release of ocr-tool";
+const createCommand = `release create v9.9.9 --draft --verify-tag --title ${title} --notes-file body.md`;
+const uploadCommand = `release upload v9.9.9 ${archive} --clobber`;
+const editCommand = `release edit v9.9.9 --draft=false --title ${title} --notes-file body.md`;
 
 const created = runBranch(1);
 if (created.status !== 0) {
   fail(`create branch failed: ${created.stderr || created.stdout}`);
 }
 if (
-  created.commands.length !== 2 ||
+  created.commands.length !== 4 ||
   created.commands[0] !== "release view v9.9.9" ||
-  created.commands[1] !==
-    `release create v9.9.9 ${archive} --title ${title} --notes-file body.md`
+  created.commands[1] !== createCommand ||
+  created.commands[2] !== uploadCommand ||
+  created.commands[3] !== editCommand
 ) {
   fail(`unexpected create-branch commands: ${JSON.stringify(created.commands)}`);
 }
@@ -515,12 +542,23 @@ if (updated.status !== 0) {
 if (
   updated.commands.length !== 3 ||
   updated.commands[0] !== "release view v9.9.9" ||
-  updated.commands[1] !==
-    `release upload v9.9.9 ${archive} --clobber` ||
-  updated.commands[2] !==
-    `release edit v9.9.9 --title ${title} --notes-file body.md`
+  updated.commands[1] !== uploadCommand ||
+  updated.commands[2] !== editCommand
 ) {
   fail(`unexpected update-branch commands: ${JSON.stringify(updated.commands)}`);
 }
 
-console.log("OK: release workflow YAML and create/update branches");
+const failedUpload = runBranch(1, 1);
+if (failedUpload.status === 0) {
+  fail("a failed upload must fail the release step");
+}
+if (
+  failedUpload.commands.length !== 3 ||
+  failedUpload.commands[0] !== "release view v9.9.9" ||
+  failedUpload.commands[1] !== createCommand ||
+  failedUpload.commands[2] !== uploadCommand
+) {
+  fail(`unexpected failed-upload commands: ${JSON.stringify(failedUpload.commands)}`);
+}
+
+console.log("OK: release workflow YAML and create/upload/publish branches");

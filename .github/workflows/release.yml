@@ -202,63 +202,63 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           if ! awk -v v="$version" '
+            BEGIN {
+              found = 0
+              fatal = 0
+              has_windows = 0
+              has_linux = 0
+              has_macos = 0
+              has_changelog = 0
+            }
             {
               line = $0
               sub(/\r$/, "", line)
 
-              if (in_fence) {
+              if (!found) {
                 lead = 0
                 while (lead < 4 && substr(line, lead + 1, 1) == " ") lead++
                 body = substr(line, lead + 1)
-                run = 0
-                while (substr(body, run + 1, 1) == fence_char) run++
-                rest = substr(body, run + 1)
-                if (lead <= 3 && run >= fence_len && rest !~ /[^[:blank:]]/) {
-                  in_fence = 0
-                  fence_char = ""
-                  fence_len = 0
-                }
-                next
-              }
-
-              if (in_comment) {
-                end = index(line, "-->")
-                if (end == 0) next
-                line = substr(line, end + 3)
-                in_comment = 0
-              }
-
-              while ((start = index(line, "<!--")) > 0) {
-                rest = substr(line, start + 4)
-                end = index(rest, "-->")
-                if (end == 0) {
-                  line = substr(line, 1, start - 1)
-                  in_comment = 1
-                  break
-                }
-                line = substr(line, 1, start - 1) substr(rest, end + 3)
-              }
-              if (in_comment) next
-
-              lead = 0
-              while (lead < 4 && substr(line, lead + 1, 1) == " ") lead++
-              body = substr(line, lead + 1)
-              if (lead <= 3 && (substr(body, 1, 1) == "`" || substr(body, 1, 1) == "~")) {
-                fence_char = substr(body, 1, 1)
-                fence_len = 0
-                while (substr(body, fence_len + 1, 1) == fence_char) fence_len++
-                if (fence_len >= 3) {
-                  in_fence = 1
-                  next
+                if (body == "") next
+                if (lead <= 3 && index(body, "## [" v "]") == 1) {
+                  found = 1
+                } else {
+                  fatal = 1
+                  exit
                 }
               }
 
-              for (i = 0; i < 3 && substr(line, 1, 1) == " "; i++) line = substr(line, 2)
-              if (index(line, "## [" v "]") == 1) found = 1
+              if (index(line, "ocr-tool-" v "-windows-x64.zip") > 0) has_windows = 1
+              if (index(line, "ocr-tool-" v "-linux-x64.tar.gz") > 0) has_linux = 1
+              if (index(line, "ocr-tool-" v "-macos-arm64.tar.gz") > 0) has_macos = 1
+              if (index(line, "blob/v" v "/CHANGELOG.md") > 0) has_changelog = 1
             }
-            END { exit(found ? 0 : 1) }
+            END {
+              if (fatal) {
+                print "::error::.github/release-body.md must start with an exact ## [" v "] heading; comments, fences, HTML, quotes or other text before it are not allowed."
+                exit 1
+              }
+              if (!found) {
+                print "::error::.github/release-body.md has no exact ## [" v "] section heading; add it before tagging."
+                exit 1
+              }
+              if (!has_windows) {
+                print "::error::.github/release-body.md is missing the literal ocr-tool-" v "-windows-x64.zip"
+                exit 1
+              }
+              if (!has_linux) {
+                print "::error::.github/release-body.md is missing the literal ocr-tool-" v "-linux-x64.tar.gz"
+                exit 1
+              }
+              if (!has_macos) {
+                print "::error::.github/release-body.md is missing the literal ocr-tool-" v "-macos-arm64.tar.gz"
+                exit 1
+              }
+              if (!has_changelog) {
+                print "::error::.github/release-body.md is missing the literal blob/v" v "/CHANGELOG.md"
+                exit 1
+              }
+            }
           ' .github/release-body.md; then
-            echo "::error::.github/release-body.md has no exact '## [${version}]' section heading; add it before tagging."
             exit 1
           fi
           {
@@ -276,9 +276,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
-            gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME Release of ocr-tool" --notes-file body.md
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME Release of ocr-tool" --notes-file body.md
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME Release of ocr-tool" --notes-file body.md
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           fi
+          gh release edit "$GITHUB_REF_NAME" --draft=false --title "$GITHUB_REF_NAME Release of ocr-tool" --notes-file body.md

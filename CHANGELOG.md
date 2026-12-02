@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Adding a folder (folder picker or drag and drop) no longer force-enables
   «Обходить вложенные папки»; the saved checkbox value is left untouched. The
   GUI still walks subfolders when the user enables the option.
+- Release publishing now creates the GitHub release as a draft, uploads every
+  asset, and only then publishes it; the release-notes gate requires the
+  version heading as the first line and checks the archive names and CHANGELOG
+  link.
 
 ## [0.3.0] - 2026-12-02
 
