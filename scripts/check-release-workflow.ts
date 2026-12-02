@@ -112,6 +112,67 @@ for (const fragment of [
   }
 }
 
+const artifactStep = (workflow.jobs?.release?.steps ?? []).find(
+  (step) => step.name === "Verify release artifacts",
+);
+if (!artifactStep || typeof artifactStep.run !== "string") {
+  fail("Verify release artifacts step is missing");
+}
+const artifactScript: string = artifactStep.run;
+for (const fragment of [
+  "set -euo pipefail",
+  "shopt -s nullglob",
+  '"ocr-tool-${version}-windows-x64.zip"',
+  '"ocr-tool-${version}-linux-x64.tar.gz"',
+  '"ocr-tool-${version}-macos-arm64.tar.gz"',
+  'actual="$(printf',
+  'expected="$(printf',
+  'if [ "$actual" != "$expected" ]',
+]) {
+  if (!artifactScript.includes(fragment)) {
+    fail(`Verify release artifacts step is missing: ${fragment}`);
+  }
+}
+
+function verifyArtifactsStatus(files: string[], version = "0.4.0"): number {
+  const work = mkdtempSync(join(tmpdir(), "ocr-artifacts-"));
+  mkdirSync(join(work, "dist"));
+  for (const file of files) {
+    writeFileSync(join(work, "dist", file), "x");
+  }
+  writeFileSync(join(work, "step.sh"), artifactScript);
+  const result = spawnSync("bash", ["step.sh"], {
+    cwd: work,
+    encoding: "utf8",
+    env: { ...process.env, GITHUB_REF_NAME: `v${version}` },
+  });
+  if (result.error) {
+    fail(`cannot run bash for Verify release artifacts: ${result.error.message}`);
+  }
+  return result.status ?? 1;
+}
+
+const releaseFiles = (version = "0.4.0") => [
+  `ocr-tool-${version}-windows-x64.zip`,
+  `ocr-tool-${version}-linux-x64.tar.gz`,
+  `ocr-tool-${version}-macos-arm64.tar.gz`,
+];
+const artifactCases: Array<[string, string[], number]> = [
+  ["correct", releaseFiles(), 0],
+  ["missing macOS", releaseFiles().slice(0, 2), 1],
+  ["extra foreign archive", [...releaseFiles(), "ocr-tool-0.3.0-windows-x64.zip"], 1],
+  ["wrong version", [`ocr-tool-0.4.1-windows-x64.zip`, ...releaseFiles().slice(1)], 1],
+  ["empty dist", [], 1],
+];
+const artifactStatuses: string[] = [];
+for (const [label, files, expected] of artifactCases) {
+  const status = verifyArtifactsStatus(files);
+  if (status !== expected) {
+    fail(`Verify release artifacts case ${label} returned ${status}, expected ${expected}`);
+  }
+  artifactStatuses.push(`${label}=${status}`);
+}
+
 // --- R1: release body gate must match an exact H2 heading -----------------
 const composeStep = (workflow.jobs?.release?.steps ?? []).find(
   (step) => step.name === "Compose release notes",
@@ -561,4 +622,5 @@ if (
   fail(`unexpected failed-upload commands: ${JSON.stringify(failedUpload.commands)}`);
 }
 
+console.log(`release artifacts: ${artifactStatuses.join(", ")}`);
 console.log("OK: release workflow YAML and create/upload/publish branches");

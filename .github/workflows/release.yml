@@ -190,6 +190,32 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Verify release artifacts
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          shopt -s nullglob
+          files=(dist/*.zip dist/*.tar.gz)
+          names=()
+          for f in "${files[@]}"; do names+=("${f##*/}"); done
+          if [ "${#names[@]}" -eq 0 ]; then
+            echo "::error::no release archives found in dist/"
+            exit 1
+          fi
+          actual="$(printf '%s\n' "${names[@]}" | LC_ALL=C sort)"
+          expected="$(printf '%s\n' \
+            "ocr-tool-${version}-windows-x64.zip" \
+            "ocr-tool-${version}-linux-x64.tar.gz" \
+            "ocr-tool-${version}-macos-arm64.tar.gz" | LC_ALL=C sort)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::release artifacts do not match the expected set for v${version}"
+            echo "expected:"; printf '%s\n' "$expected"
+            echo "actual:"; printf '%s\n' "$actual"
+            exit 1
+          fi
+
       - name: Create checksums
         working-directory: dist
         run: |

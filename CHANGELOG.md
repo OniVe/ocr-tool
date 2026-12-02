@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asset, and only then publishes it; the release-notes gate requires the
   version heading as the first line and checks the archive names and CHANGELOG
   link.
+- The release job verifies that dist contains exactly the three archives for
+  the tag version (Windows, Linux, macOS) before checksums and publishing, so a
+  missing or foreign archive fails the run instead of being published.
 
 ## [0.3.0] - 2026-12-02
 
