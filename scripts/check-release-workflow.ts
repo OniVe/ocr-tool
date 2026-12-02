@@ -140,16 +140,20 @@ if (composeScript.includes("grep -q")) {
   fail("release body gate must not use regex grep");
 }
 
-function releaseBodyGate(body: string): number {
+const realCargo = readFileSync(join(root, "Cargo.toml"), "utf8");
+const realVersion = /\[workspace\.package\][\s\S]*?^\s*version = "([^"]+)"/m.exec(realCargo)?.[1];
+if (!realVersion) fail("cannot read the workspace version from Cargo.toml");
+
+function releaseBodyGate(body: string, version = "0.3.0"): number {
   const work = mkdtempSync(join(tmpdir(), "ocr-release-gate-"));
   mkdirSync(join(work, ".github"), { recursive: true });
   mkdirSync(join(work, "dist"), { recursive: true });
   writeFileSync(join(work, ".github", "release-body.md"), body);
   writeFileSync(
     join(work, "dist", "SHA256SUMS"),
-    "abc123  ocr-tool-0.3.0-windows-x64.zip\n",
+    `abc123  ocr-tool-${version}-windows-x64.zip\n`,
   );
-  return runShell(work, composeScript, { GITHUB_REF_NAME: "v0.3.0" }).status ?? 1;
+  return runShell(work, composeScript, { GITHUB_REF_NAME: `v${version}` }).status ?? 1;
 }
 
 for (const body of [
@@ -192,7 +196,7 @@ const realReleaseBody = readFileSync(
   join(root, ".github/release-body.md"),
   "utf8",
 );
-if (releaseBodyGate(realReleaseBody) !== 0) {
+if (releaseBodyGate(realReleaseBody, realVersion) !== 0) {
   fail("the current .github/release-body.md fails the release gate");
 }
 
@@ -217,8 +221,7 @@ function guardStatus(cargoToml: string, tag = "v0.3.0"): number {
   return runShell(work, guardScript, { GITHUB_REF_NAME: tag }).status ?? 1;
 }
 
-const realCargo = readFileSync(join(root, "Cargo.toml"), "utf8");
-if (guardStatus(realCargo) !== 0) {
+if (guardStatus(realCargo, "v" + realVersion) !== 0) {
   fail("tag guard rejects the real Cargo.toml");
 }
 const fakeCargo = [
@@ -243,8 +246,9 @@ const fakeCargoTolerant = [
 if (guardStatus(fakeCargoTolerant) !== 0) {
   fail("tag guard rejects leading spaces or CRLF in [workspace.package]");
 }
-if (guardStatus(realCargo, "v0.4.0") === 0) {
-  fail("tag guard accepted v0.4.0 against the real Cargo 0.3.0");
+const mismatchTag = realVersion === "0.3.0" ? "v0.4.0" : "v0.3.0";
+if (guardStatus(realCargo, mismatchTag) === 0) {
+  fail(`tag guard accepted ${mismatchTag} against the real Cargo ${realVersion}`);
 }
 if (guardStatus(fakeCargoTolerant, "v0.4.0") === 0) {
   fail("tag guard accepted a mismatched fake Cargo version");
@@ -289,7 +293,7 @@ function packageShVersion(cargoToml: string): string {
   return (result.stdout ?? "").trim();
 }
 
-if (packageShVersion(realCargo) !== "0.3.0") {
+if (packageShVersion(realCargo) !== realVersion) {
   fail("package.sh reads the wrong workspace version");
 }
 if (packageShVersion(fakeCargo) !== "0.3.0") {

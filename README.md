@@ -117,12 +117,12 @@ everything runs offline.
 
 ### Status
 
-Version **0.3.0**. Locally built and tested on **Windows 11 x64**, Rust 1.99
+Version **0.4.0**. Locally built and tested on **Windows 11 x64**, Rust 1.99
 MSVC, NVIDIA RTX 3060 12 GB (Vulkan build), llama.cpp **b12535**, PDFium
-**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. The **400**
-workspace tests pass on Windows (**402** on Unix: two platform-only tests);
+**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. The **402**
+workspace tests pass on Windows (**404** on Unix: two platform-only tests);
 Linux and macOS are covered by the CI matrix
-(`.github/workflows/ci.yml`), not local hardware. The v0.3.0 archives are
+(`.github/workflows/ci.yml`), not local hardware. The v0.4.0 archives are
 **unsigned**, but ship with `SHA256SUMS` and GitHub build provenance
 attestations; there is no installer.
 
@@ -166,7 +166,7 @@ download it explicitly on request.
 
 1. Download the latest release from
    [Releases](https://github.com/onive/ocr-tool/releases):
-   `ocr-tool-0.3.0-windows-x64.zip` for Windows, a `.tar.gz` archive for
+   `ocr-tool-0.4.0-windows-x64.zip` for Windows, a `.tar.gz` archive for
    Linux/macOS.
 2. Unpack it anywhere — there is no installer and no admin rights are needed.
 3. Run `ocr-tool-gui.exe` (Windows) or the GUI binary from the unpacked folder.
@@ -659,6 +659,7 @@ protect them accordingly.
   `SHA256SUMS`/`.sha256` sidecars and build provenance attestations.
 - [x] 0.3.0 — auto orientation, quality checks/detail-pass, completeness,
   coverage-driven recovery.
+- [x] 0.4.0 — per-folder subfolder toggles in the GUI input list.
 - [x] CI test/build matrix on Windows, Ubuntu and macOS; release archives with
   the pinned runtime.
 - [x] Release workflow hardening: pinned runtime downloads, `SHA256SUMS`/sidecars
@@ -697,7 +698,7 @@ wall yet — every PR is listed in the repository history.
 
 ```bash
 cargo fmt --all -- --check
-cargo test --workspace   # 400 tests (402 on Unix)
+cargo test --workspace   # 402 tests (404 on Unix)
 cargo build --release
 ```
 

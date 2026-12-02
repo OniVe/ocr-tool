@@ -118,12 +118,12 @@
 
 ### Статус
 
-Версия **0.3.0**. Локально собрано и проверено на **Windows 11 x64**, Rust 1.99
+Версия **0.4.0**. Локально собрано и проверено на **Windows 11 x64**, Rust 1.99
 MSVC, NVIDIA RTX 3060 12 ГБ (сборка Vulkan), llama.cpp **b12535**, PDFium
-**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. **400** тестов
-workspace проходит на Windows (**402** на Unix: два платформенных теста);
+**chromium/8165**, Chandra OCR 2 **Q4_K_M** + **mmproj Q8_0**. **402** теста
+workspace проходит на Windows (**404** на Unix: два платформенных теста);
 Linux и macOS проверяются в CI-матрице
-(`.github/workflows/ci.yml`), а не на локальном железе. Архивы v0.3.0 **без
+(`.github/workflows/ci.yml`), а не на локальном железе. Архивы v0.4.0 **без
 подписи**, но с `SHA256SUMS` и build provenance attestations GitHub;
 установщика нет.
 
@@ -167,7 +167,7 @@ Q8_0).
 
 1. Скачайте последний релиз из
    [Releases](https://github.com/onive/ocr-tool/releases):
-   `ocr-tool-0.3.0-windows-x64.zip` для Windows, `.tar.gz` — для Linux/macOS.
+   `ocr-tool-0.4.0-windows-x64.zip` для Windows, `.tar.gz` — для Linux/macOS.
 2. Распакуйте в любую папку — установщика нет, права администратора не нужны.
 3. Запустите `ocr-tool-gui.exe` (Windows) или GUI-бинарник из распакованной
    папки.
@@ -663,6 +663,7 @@ runtime (кнопка GUI **СКАЧАТЬ ДВИЖОК** или `runtime downlo
   `SHA256SUMS`/`.sha256` sidecars и build provenance attestations.
 - [x] 0.3.0 — автоориентация, проверки качества/detail-pass, полнота,
   восстановление по покрытию.
+- [x] 0.4.0 — отдельные переключатели «Подпапки» для каждой папки в списке.
 - [x] CI-матрица тестов и сборки на Windows, Ubuntu и macOS; релизные архивы с
   закреплённым runtime.
 - [x] Укрепление release workflow: закреплённые загрузки runtime,
@@ -701,7 +702,7 @@ runtime (кнопка GUI **СКАЧАТЬ ДВИЖОК** или `runtime downlo
 
 ```bash
 cargo fmt --all -- --check
-cargo test --workspace   # 400 тестов (402 на Unix)
+cargo test --workspace   # 402 теста (404 на Unix)
 cargo build --release
 ```
 
